@@ -23,8 +23,9 @@
       "allowMachLookup": []
     }
   },
-  "disableBypassPermissionsMode": "disable",
   "permissions": {
+    "disableBypassPermissionsMode": "disable",
+    "disableAutoMode": "disable",
     "defaultMode": "default",
     "allow": [],
     "ask": [],

@@ -157,7 +157,10 @@ existing deny rule.
   - Do not remove `WebFetch` / `WebSearch` from `permissions.deny`
     unless replaced with an equally strict control.
   - Do not switch `permissions.defaultMode` to `bypassPermissions`.
-  - Do not change `disableBypassPermissionsMode` away from `"disable"`.
+  - Do not change `permissions.disableBypassPermissionsMode` or
+    `permissions.disableAutoMode` away from `"disable"`, and keep
+    both keys inside the `permissions` object (their documented
+    location).
     Bypass mode skips the entire `permissions` block and the
     file-access hook's effective enforcement; keeping it disabled is
     what makes the hardening defaults non-negotiable for this project.

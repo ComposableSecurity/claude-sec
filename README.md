@@ -244,17 +244,18 @@ This section documents every parameter used in `.claude/settings.json`.
 
 ### `sandbox.filesystem.allowRead` / `sandbox.filesystem.denyRead`
 
-- **Default values:** `["."]` / `[]`
+- **Default values:** `[]` / `[]`
 - **Controls:** Read scope visible to sandboxed processes (Bash and
   any other subprocess launched through the sandbox). `allowRead`
-  is the read allowlist; `denyRead` carves holes out of it. Empty
-  `denyRead` ships in the template; the future
-  `claude-sec update-paths` subcommand populates it with both the
-  workspace deny list (mirrored from
+  is the read allowlist; `denyRead` carves holes out of it. Both
+  ship empty in the template; the future
+  `claude-sec update-paths` subcommand populates `denyRead` with
+  both the workspace deny list (mirrored from
   `deny-workspace-paths.txt`) and external sensitive paths the
   user picks.
-- **Why:** Pinning `allowRead` to the workspace (`.`) keeps the
-  sandbox from accidentally reading host secrets. Extending
+- **Why:** Leaving `allowRead` empty defers to the sandbox's own
+  default read scope rather than asserting a workspace-wide
+  allowlist that could mask a narrower default. Extending
   `denyRead` afterwards layers in paths the project itself ships
   (workspace secrets) and host-level paths the user does not want
   the sandbox to touch (`~/.ssh/`, `~/.aws/credentials`, etc.).
@@ -264,10 +265,10 @@ This section documents every parameter used in `.claude/settings.json`.
 
 ### `sandbox.filesystem.allowWrite` / `sandbox.filesystem.denyWrite`
 
-- **Default values:** `["."]` / `[]`
+- **Default values:** `[]` / `[]`
 - **Controls:** Write scope visible to sandboxed processes.
   `allowWrite` is the write allowlist; `denyWrite` carves holes
-  out of it. Empty `denyWrite` ships in the template;
+  out of it. Both ship empty in the template;
   `claude-sec update-paths` extends it with the workspace deny
   paths (mirrored from `deny-workspace-paths.txt`) and leaves
   external sensitive paths out by default.
@@ -325,7 +326,7 @@ This section documents every parameter used in `.claude/settings.json`.
   if a tool needs to talk to a specific system service. Ignored on
   Linux.
 
-### `disableBypassPermissionsMode`
+### `permissions.disableBypassPermissionsMode`
 
 - **Value:** `"disable"`
 - **Controls:** Disables Claude Code's "bypass permissions" mode (the
@@ -338,6 +339,20 @@ This section documents every parameter used in `.claude/settings.json`.
   so a user cannot turn the safety rails off with a single keystroke.
   This is a project-scoped lockout; it should be set in the project
   `.claude/settings.json` that ships with the hardening setup.
+  The key must live inside the `permissions` object, which is its
+  documented location. A top-level `disableBypassPermissionsMode` is
+  not a documented setting and must not be relied on.
+
+### `permissions.disableAutoMode`
+
+- **Value:** `"disable"`
+- **Controls:** Removes Claude Code's `auto` permission mode from the
+  mode cycle, so it cannot be selected for this project.
+- **Why:** In `auto` mode a classifier model, not the user, approves
+  or blocks tool calls, including writes to protected paths. That
+  replaces the human-in-the-loop permission prompts this setup relies
+  on with a model-side decision, so it is disabled alongside bypass
+  mode.
 
 ### `permissions.defaultMode`
 
