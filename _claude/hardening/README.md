@@ -223,13 +223,37 @@ private/
 
 - `~` is expanded to the current user's home directory.
 - `.` and `..` are resolved.
-- Symlinks are resolved when possible (non-existent paths fall back to
-  pure normalization).
-- Path comparison is case-sensitive (POSIX default). macOS volumes
-  that are themselves case-insensitive will still treat siblings
-  that differ only in case as distinct from this hook's point of
-  view; we follow the POSIX default rather than probing the
-  filesystem.
+- Symlinks are resolved. Parts of a path that do not exist yet are
+  kept as written. A path that cannot be resolved (for example a
+  symlink loop) is **denied**; there is no textual fallback.
+- Steps that **allow** compare paths exactly: the `allow-paths.txt`
+  check (step 1), the workspace boundary (step 2) and the two
+  step-3 exceptions (`deny-workspace-paths.txt`, `settings.json`).
+- Steps that **deny** compare paths after Unicode NFC normalization
+  and case folding: the `.claude/` check (step 3) and the deny list
+  (step 4). macOS volumes usually ignore case and Unicode
+  normalization, so `.ENV` must hit a `.env` rule and `.CLAUDE/`
+  must hit `.claude/`. This is done on every OS without probing the
+  filesystem; a mismatch can only produce a deny. The cost on a
+  case-sensitive volume is that a different file such as `.ENV` is
+  denied too when `.env` is listed.
+- Hard links. An existing regular file with more than one hard link
+  is checked by inode:
+  - if it shares the inode with a file under `.claude/` (the
+    `worktrees/` subdirectory is not scanned), it is treated as
+    inside `.claude/` and denied;
+  - if it shares the inode with a deny-list entry that is a file, it
+    is denied as that entry. Files inside a denied **directory** are
+    not compared (that would mean walking the directory on every
+    call);
+  - write-shaped tools are denied on it in any case, because writing
+    one link changes all of them.
+- Limits. A search (`Grep`, `Glob`) is checked by its starting
+  directory only, so hard links under it are not inspected. The hook
+  decides before the tool runs; a file or symlink swapped between
+  the check and the tool call (TOCTOU) is not caught. Creating links
+  or swapping files needs `Bash`, which the sandbox restricts
+  (`denyRead` / `denyWrite`).
 - Matching uses strict path boundaries: `/tmp/foo` does **not** match
   `/tmp/foobar`. A directory entry matches itself and any descendant
   separated by an OS path separator.

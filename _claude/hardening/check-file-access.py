@@ -29,6 +29,18 @@ Policy order:
     4. Deny if the target matches an entry in deny-workspace-paths.txt.
     5. Otherwise allow.
 
+Path comparison. Steps that allow (1, 2 and the step-3 exceptions)
+compare paths exactly. Steps that deny (the `.claude/` check in 3,
+and 4) compare them after Unicode NFC normalization and case
+folding, because macOS volumes usually ignore both: `.ENV` must hit
+a `.env` rule and `.CLAUDE/` must hit `.claude/`. A mismatch can
+therefore only turn into a deny. In steps 3 and 4 an existing
+regular file with more than one hard link also counts as the file
+it shares an inode with (any file under `.claude/` except
+`worktrees/`, and deny entries that are files). Write-shaped tools
+are denied on any existing regular file with more than one hard
+link. A path that cannot be resolved is denied.
+
 Note that allow-paths.txt grants **read-only** access. Write-shaped
 tools (Write / Edit / MultiEdit / NotebookEdit) never consult that
 list, so paths listed there can be read but not modified. The
@@ -54,7 +66,9 @@ from __future__ import annotations
 
 import json
 import os
+import stat
 import sys
+import unicodedata
 from pathlib import Path
 from typing import List
 
@@ -94,19 +108,31 @@ SEARCH_TOOLS = {"Grep", "Glob"}
 # are effectively read-only.
 ALLOW_PATHS_TOOLS = {"Read", "Grep", "Glob"}
 
+# Subdirectories of .claude/ not scanned for hard-link inodes (Claude
+# Code worktrees hold whole checkouts).
+INODE_SKIP_DIRS = {"worktrees"}
+
 GLOB_CHARS = set("*?[{")
 
-# Path comparisons are case-sensitive (POSIX default). macOS HFS+/APFS
-# volumes are often case-insensitive, but we follow the POSIX default
-# rather than probing the filesystem.
 
 
 def _norm_for_compare(path: Path) -> str:
     return os.path.normpath(str(path))
 
 
+def _loose(path: str) -> str:
+    # Used only on the deny side: macOS volumes are usually case- and
+    # normalization-insensitive, so `.ENV` and `.env` (or NFD and NFC
+    # forms of a name) are the same file there.
+    return unicodedata.normalize("NFC", path).casefold()
+
+
 class PolicyError(Exception):
     """A policy file is missing or cannot be read."""
+
+
+class ResolveError(Exception):
+    """A path cannot be resolved to its real location."""
 
 
 def _read_policy(path: Path) -> List[str]:
@@ -136,22 +162,64 @@ def _resolve(entry: str, workspace: Path) -> Path:
     if not p.is_absolute():
         p = workspace / p
     try:
-        return p.resolve(strict=False)
-    except OSError:
-        return Path(os.path.normpath(str(p)))
+        resolved = p.resolve(strict=False)
+    except (OSError, RuntimeError) as exc:
+        # Fail closed: a textual fallback could miss a symlink.
+        raise ResolveError(f"cannot resolve {entry} ({type(exc).__name__})")
+    # Newer Pythons return a symlink loop unresolved instead of
+    # raising; a symlink left in the result means the same thing.
+    for part in [resolved, *resolved.parents]:
+        if part.is_symlink():
+            raise ResolveError(f"cannot resolve {entry} (symlink loop)")
+    return resolved
 
 
-def _matches(target: Path, policy: Path) -> bool:
+def _matches(target: Path, policy: Path, loose: bool = False) -> bool:
     """Strict path-boundary match.
 
     Returns True iff target == policy or target is a descendant of policy.
     Prevents prefix-bypass bugs like /tmp/foo matching /tmp/foobar.
+    With `loose`, case and Unicode normalization are ignored (deny
+    side only).
     """
     t = _norm_for_compare(target)
     p = _norm_for_compare(policy)
+    if loose:
+        t, p = _loose(t), _loose(p)
     if t == p:
         return True
     return t.startswith(p + os.sep)
+
+
+def _hardlinked_file(path: Path):
+    """os.stat result if path is an existing regular file with more
+    than one hard link, else None."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    if stat.S_ISREG(st.st_mode) and st.st_nlink > 1:
+        return st
+    return None
+
+
+def _same_inode(st: os.stat_result, other: Path) -> bool:
+    try:
+        o = os.stat(other)
+    except OSError:
+        return False
+    return (o.st_dev, o.st_ino) == (st.st_dev, st.st_ino)
+
+
+def _links_into(st: os.stat_result, directory: Path) -> bool:
+    """True if a regular file under `directory` has the inode of `st`."""
+    for root, dirs, files in os.walk(directory):
+        if Path(root) == directory:
+            dirs[:] = [d for d in dirs if d not in INODE_SKIP_DIRS]
+        for name in files:
+            if _same_inode(st, Path(root) / name):
+                return True
+    return False
 
 
 def _glob_base(pattern: str) -> str:
@@ -238,7 +306,8 @@ def main() -> int:
 
     target = _resolve(file_path, base)
     claude_dir = _resolve(str(CLAUDE_DIR), workspace)
-    target_in_claude = _matches(target, claude_dir)
+    target_in_claude = _matches(target, claude_dir, loose=True)
+    linked = _hardlinked_file(target)
 
     try:
         allow_entries = _read_policy(ALLOW_PATHS_FILE)
@@ -275,6 +344,15 @@ def main() -> int:
             f"{tool_name} denied: target path is outside the workspace root "
             f"{scope} (target={target}, workspace={workspace}, "
             f"policy={ALLOW_PATHS_FILE.name})"
+        )
+        return 0
+
+    # A hard link to a file under .claude/ is treated as that file.
+    if linked is not None and not target_in_claude and _links_into(linked, claude_dir):
+        _deny(
+            f"{tool_name} denied: target is a hard link to a file inside "
+            f".claude/ (target={target}). The hardening config is "
+            f"implicitly protected."
         )
         return 0
 
@@ -341,18 +419,40 @@ def main() -> int:
                 )
             return 0
 
-    # 4. Deny if target matches a workspace deny entry.
+    # 4. Deny if target matches a workspace deny entry (case- and
+    #    normalization-insensitive, or a hard link to a denied file).
     for entry in deny_entries:
-        if _matches(target, _resolve(entry, workspace)):
+        policy = _resolve(entry, workspace)
+        if _matches(target, policy, loose=True):
             _deny(
                 f"{tool_name} denied: target matches deny entry "
                 f"'{entry}' (target={target}, policy={DENY_PATHS_FILE.name})"
             )
             return 0
+        if linked is not None and _same_inode(linked, policy):
+            _deny(
+                f"{tool_name} denied: target is a hard link to the file "
+                f"of deny entry '{entry}' (target={target}, "
+                f"policy={DENY_PATHS_FILE.name})"
+            )
+            return 0
+
+    # Writing through a hard link also changes every other name of the
+    # file, which this hook cannot see.
+    if linked is not None and tool_name not in ALLOW_PATHS_TOOLS:
+        _deny(
+            f"{tool_name} denied: target has {linked.st_nlink} hard links "
+            f"(target={target}); writing it would also change the other "
+            f"links. Remove the extra links from outside Claude Code."
+        )
+        return 0
 
     # 5. Allow.
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except ResolveError as exc:
+        _deny(f"hardening hook denied: {exc}; the policy cannot be evaluated")

@@ -133,6 +133,14 @@ Do not reorder, soften, or short-circuit these steps. In particular:
 If you add new policy layers, slot them in without weakening any
 existing deny rule.
 
+Path matching must stay asymmetric: the deny-side checks (the
+`.claude/` check in step 3 and step 4) ignore case and Unicode
+normalization, while the allow-side checks (step 1, step 2 and the
+step-3 exceptions) stay exact. A path that cannot be resolved is a
+deny. Hard links to files under `.claude/` or to denied files count
+as those files, and write-shaped tools are denied on any file with
+more than one hard link.
+
 ## Coding guidelines for the hook
 
 - Keep the implementation **small and readable**.
