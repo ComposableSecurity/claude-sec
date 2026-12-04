@@ -424,16 +424,27 @@ This section documents every parameter used in `.claude/settings.json`.
 - **Value:** `[]`
 - **Controls:** Allowlist of network destinations the sandbox may
   reach.
-- **Why:** Empty by default. Combined with `deniedDomains: ["*"]`,
-  this denies all outbound network access from sandboxed commands.
-  Add specific entries here if a project genuinely needs them.
+- **Why:** Empty by default. While `deniedDomains` contains `"*"`,
+  entries here have **no effect**: a denied domain stays blocked even
+  when an `allowedDomains` entry matches it. To let sandboxed
+  commands reach a host, `"*"` has to be removed from
+  `deniedDomains` first. Without it, a host that is not listed here
+  makes Claude Code ask you for approval; to refuse such hosts
+  without asking, set `sandbox.network.strictAllowlist` (see
+  [Network isolation limits](#network-isolation-limits)).
 
 ### `sandbox.network.deniedDomains`
 
 - **Value:** `["*"]`
-- **Controls:** Denylist of network destinations. `"*"` denies all.
-- **Why:** Default deny everything; opt back in narrowly through
-  `allowedDomains`.
+- **Controls:** Denylist of network destinations for sandboxed
+  commands. A bare `"*"` means deny-all. This is stated in the
+  settings schema that ships inside Claude Code ("Unlike
+  allowedDomains, a bare "*" is accepted here (deny-all)"; checked in
+  2.1.294 to 2.1.336), not in the public docs. An entry may carry a
+  `:port` suffix (`"*:22"` denies port 22 only).
+- **Why:** Default deny everything. A deny entry wins over every
+  allow entry from any settings source, so with `"*"` no host is
+  reachable from sandboxed commands and Claude Code does not ask.
 
 ### `sandbox.network.allowUnixSockets`
 
@@ -689,6 +700,39 @@ This section documents every parameter used in `.claude/settings.json`.
   effective control. Use it as **defense-in-depth alongside**
   the deterministic file-access hook and sandbox, not as a
   substitute for them.
+
+## Network isolation limits
+
+The network settings above apply to sandboxed commands only: `Bash`
+and the processes it starts. They do not cover:
+
+- the built-in `WebFetch` and `WebSearch` tools, which follow
+  permission rules only (both are denied in `permissions.deny`);
+- command hooks, local MCP servers, plugins and their monitors, mods,
+  LSP servers and helpers such as `apiKeyHelper` or the status line
+  command, which run with your full access.
+
+`sandbox.network.strictAllowlist: true` makes the sandbox refuse
+hosts outside the allowlist without asking. Claude Code reads it only
+from user settings (`~/.claude/settings.json`), managed settings and
+a `--settings` file; in a project's `.claude/settings.json` or
+`.claude/settings.local.json` it has no effect. While it is active,
+`allowedDomains` entries and `WebFetch(domain:...)` allow rules from
+project and local settings are ignored as well, so the allowed
+domains have to be listed in the same trusted source, for example:
+
+```json
+{
+  "sandbox": {
+    "network": {
+      "strictAllowlist": true,
+      "allowedDomains": ["registry.npmjs.org", "pypi.org"]
+    }
+  }
+}
+```
+
+This only matters once `"*"` is removed from `deniedDomains`.
 
 ## Hook behavior and path policy
 
