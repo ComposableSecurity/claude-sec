@@ -2,12 +2,12 @@
 """Claude Code file-access hardening hook.
 
 Reads a Claude Code PreToolUse event from stdin and decides whether to
-allow or deny Read / Write / Edit / MultiEdit / NotebookEdit access
-based on policy files that live next to this script.
+allow or deny Read / Write / Edit / MultiEdit / NotebookEdit / Grep /
+Glob access based on policy files that live next to this script.
 
 Policy order:
-    1. If the tool is `Read` AND the target matches an entry in
-       allow-paths.txt, allow.
+    1. If the tool is read-shaped (`Read`, `Grep`, `Glob`) AND the
+       target matches an entry in allow-paths.txt, allow.
     2. Deny if the target is outside the workspace root (the project
        root, i.e. the parent of the `.claude/` directory this script
        lives in, not the event's `cwd`, which changes during a
@@ -70,21 +70,31 @@ DENY_PATHS_FILE = HARDENING_DIR / "deny-workspace-paths.txt"
 SETTINGS_FILE = CLAUDE_DIR / "settings.json"
 
 # Tools we guard, and the tool_input key that carries the target path.
-# NotebookEdit uses `notebook_path`; the rest use `file_path`.
-# Tools matched by the hook (e.g. mcp__*) but not listed here pass
-# through with no path check.
+# NotebookEdit uses `notebook_path`; Grep and Glob use `path`; the
+# rest use `file_path`. Tools matched by the hook (e.g. mcp__*) but
+# not listed here pass through with no path check.
 FILE_TOOLS = {
     "Read": "file_path",
     "Write": "file_path",
     "Edit": "file_path",
     "MultiEdit": "file_path",
     "NotebookEdit": "notebook_path",
+    "Grep": "path",
+    "Glob": "path",
 }
 
-# Tools for which allow-paths.txt grants access. Only Read; the
+# Search tools: `path` is optional and defaults to the session's
+# current directory, and a relative `path` is relative to it. Here
+# `cwd` is the directory being searched, so it is the right target;
+# it never defines the workspace boundary.
+SEARCH_TOOLS = {"Grep", "Glob"}
+
+# Read-shaped tools, for which allow-paths.txt grants access. The
 # write-shaped tools never consult the allowlist, so allowed entries
 # are effectively read-only.
-ALLOW_PATHS_TOOLS = {"Read"}
+ALLOW_PATHS_TOOLS = {"Read", "Grep", "Glob"}
+
+GLOB_CHARS = set("*?[{")
 
 # Path comparisons are case-sensitive (POSIX default). macOS HFS+/APFS
 # volumes are often case-insensitive, but we follow the POSIX default
@@ -144,6 +154,22 @@ def _matches(target: Path, policy: Path) -> bool:
     return t.startswith(p + os.sep)
 
 
+def _glob_base(pattern: str) -> str:
+    """Leading part of a glob pattern before the first wildcard segment.
+
+    `../../etc/*.conf` gives `../../etc`, so a pattern cannot reach
+    outside the checked `path`. `**/*.py` gives an empty string.
+    """
+    parts: List[str] = []
+    for part in pattern.split("/"):
+        if GLOB_CHARS & set(part):
+            break
+        parts.append(part)
+    if pattern.startswith("/") and parts and parts[0] == "":
+        parts[0] = "/"
+    return os.path.join(*parts) if parts else ""
+
+
 def _deny(reason: str) -> None:
     payload = {
         "hookSpecificOutput": {
@@ -184,7 +210,25 @@ def main() -> int:
     if not isinstance(tool_input, dict):
         _deny(f"{tool_name} denied: tool_input is missing or not an object")
         return 0
+    workspace = _resolve(str(PROJECT_ROOT), PROJECT_ROOT)
+    base = workspace
     file_path = tool_input.get(path_key)
+    if tool_name in SEARCH_TOOLS:
+        cwd = event.get("cwd")
+        if not isinstance(cwd, str) or not cwd:
+            _deny(f"{tool_name} denied: event cwd is missing or not a string")
+            return 0
+        base = _resolve(cwd, workspace)
+        if file_path is None:
+            file_path = cwd
+        if tool_name == "Glob" and isinstance(file_path, str) and file_path:
+            pattern = tool_input.get("pattern")
+            if not isinstance(pattern, str) or not pattern:
+                _deny(f"{tool_name} denied: tool_input.pattern is missing or not a string")
+                return 0
+            prefix = _glob_base(pattern)
+            if prefix:
+                file_path = os.path.join(file_path, prefix)
     if not isinstance(file_path, str) or not file_path:
         _deny(
             f"{tool_name} denied: tool_input.{path_key} is missing, "
@@ -192,8 +236,7 @@ def main() -> int:
         )
         return 0
 
-    workspace = _resolve(str(PROJECT_ROOT), PROJECT_ROOT)
-    target = _resolve(file_path, workspace)
+    target = _resolve(file_path, base)
     claude_dir = _resolve(str(CLAUDE_DIR), workspace)
     target_in_claude = _matches(target, claude_dir)
 

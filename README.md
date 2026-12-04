@@ -9,8 +9,9 @@ does four things:
    sandbox, blocks network access by default, and denies `WebFetch` /
    `WebSearch`.
 2. Adds a `PreToolUse` hook that constrains which paths Claude Code's
-   file tools (`Read`, `Write`, `Edit`, `MultiEdit`, `NotebookEdit`) are
-   allowed to touch, via two simple text policy files.
+   file and search tools (`Read`, `Write`, `Edit`, `MultiEdit`,
+   `NotebookEdit`, `Grep`, `Glob`) are allowed to touch, via two
+   simple text policy files.
 3. Lets you opt into the official `security-guidance@claude-plugins-official`
    plugin (via `claude-sec configure`) so Claude Code automatically
    reviews code changes for security issues as they are made.
@@ -50,7 +51,7 @@ claude-sec .                               # drop the security floor into ./.cla
 #   /claude-sec-fill-deny-paths               (scans + populates the deny list)
 #   /claude-sec-generate-security-guidance    (only if you enabled the plugin)
 # after the deny list is filled, back in your terminal:
-claude-sec update-paths                    # mirror the deny list into sandbox.filesystem
+claude-sec update-paths                    # mirror the deny list into sandbox.filesystem and permissions.deny
 ```
 
 To upgrade later:
@@ -64,7 +65,7 @@ cd ~/some-project && claude-sec .          # re-install the security floor and r
 | --- | --- |
 | `claude-sec .` | Drops a minimal **security floor** into `./.claude` (sandbox, permissions, file-access hook, SessionStart nudge). Optional layers are **not** included here. |
 | `claude-sec configure` | Interactively walks each optional layer (security-guidance plugin, Bash review prompt, MCP audit prompt) read from `./.claude/hardening/features/` and merges the chosen ones into `./.claude/settings.json`. Idempotent — safe to re-run. Requires `python3`. |
-| `claude-sec update-paths` | Mirrors every active rule from `./.claude/hardening/deny-workspace-paths.txt` into `sandbox.filesystem.denyRead` and `sandbox.filesystem.denyWrite` in `./.claude/settings.json`. Set-style merge: adds missing rules, never removes existing entries (so user-added external paths like `~/.ssh/` survive re-runs). Idempotent. Requires `python3`. |
+| `claude-sec update-paths` | Mirrors every active rule from `./.claude/hardening/deny-workspace-paths.txt` into `sandbox.filesystem.denyRead` and `sandbox.filesystem.denyWrite`, and as `Read(...)` / `Edit(...)` rules into `permissions.deny`, in `./.claude/settings.json`. Set-style merge: adds missing rules, never removes existing entries (so user-added external paths like `~/.ssh/` survive re-runs). Idempotent. Requires `python3`. |
 | `claude-sec update` | `git pull --ff-only` inside the cloned repo. |
 | `claude-sec self-install` | Symlinks the script into `$CLAUDE_SEC_BIN_DIR/claude-sec` so it works from any directory. **Does not clone or move the repo** — the symlink resolves back through to it. |
 
@@ -147,12 +148,23 @@ in `.claude/settings.json`. The result: Bash and any other
 sandboxed subprocess sees the same path restrictions that
 Claude Code's file tools do.
 
+It also adds native permission rules for each entry to
+`permissions.deny`: `Read(<p>)`, `Read(<p>/**)`, `Edit(<p>)` and
+`Edit(<p>/**)`. Claude Code applies `Read` deny rules to `Grep` and
+`Glob` as well, so a search started from the project root cannot
+return matches from a denied file, which the hook alone cannot
+prevent (it only sees the directory a search starts in). Paths are
+translated to permission-rule syntax: a relative entry such as
+`secrets/` becomes `/secrets` (relative to the project root), an
+absolute `/opt/x` becomes `//opt/x`, and `~/x` stays as is.
+
 The merge is **set-style** — it only adds rules that aren't
 already present and never removes anything. That means it's
 safe to re-run after editing `deny-workspace-paths.txt` (e.g.
 if the file was cleared and refilled), and it's also safe to
-hand-edit `sandbox.filesystem.denyRead` / `denyWrite` to add
-external sensitive paths like `~/.ssh/` or `~/.aws/credentials`
+hand-edit `sandbox.filesystem.denyRead` / `denyWrite` or
+`permissions.deny` to add external sensitive paths like `~/.ssh/`
+or `~/.aws/credentials`
 — those entries survive every subsequent `update-paths` run.
 
 ### Step 4 — `/claude-sec-generate-security-guidance` (optional)
@@ -399,6 +411,11 @@ This section documents every parameter used in `.claude/settings.json`.
 - **Why:** `WebFetch` and `WebSearch` reach out to the network from the
   agent itself, bypassing the Bash sandbox. They are denied here as part
   of the defensive default.
+- **Added by `claude-sec update-paths`:** `Read(...)` and `Edit(...)`
+  rules for every entry in `deny-workspace-paths.txt` (see
+  [Step 3](#step-3--claude-sec-update-paths)). Claude Code applies
+  `Read` deny rules to `Grep` and `Glob` too, and merges these rules
+  into the sandbox configuration.
 
 ### `enabledPlugins`
 
@@ -447,7 +464,7 @@ This section documents every parameter used in `.claude/settings.json`.
 
 ### `hooks.PreToolUse[0]` — file-access hook
 
-- **Matcher:** `"Read|Write|Edit|MultiEdit|NotebookEdit"`
+- **Matcher:** `"Read|Write|Edit|MultiEdit|NotebookEdit|Grep|Glob"`
 - **Hook:**
   ```json
   [ { "type": "command",

@@ -74,8 +74,8 @@ related documentation in the **same change**:
 The file-access hook (`check-file-access.py`) MUST keep this
 exact decision order:
 
-1. If the tool is `Read` **and** the target matches an entry in
-   `allow-paths.txt`, **allow**. Write-shaped tools (`Write`, `Edit`,
+1. If the tool is read-shaped (`Read`, `Grep`, `Glob`) **and** the
+   target matches an entry in `allow-paths.txt`, **allow**. Write-shaped tools (`Write`, `Edit`,
    `MultiEdit`, `NotebookEdit`) MUST skip this step — `allow-paths.txt`
    is read-only.
 2. **Deny** everything else outside the workspace
@@ -172,7 +172,7 @@ existing deny rule.
     what makes the hardening defaults non-negotiable for this project.
   - Do not narrow the file-access PreToolUse matcher
     (`hooks.PreToolUse[0]`) so that it stops covering `Read`,
-    `Write`, `Edit`, `MultiEdit`, or `NotebookEdit`.
+    `Write`, `Edit`, `MultiEdit`, `NotebookEdit`, `Grep`, or `Glob`.
   - The optional `prompt`-type PreToolUse entries for `mcp__.*`
     and `Bash` are added by `claude-sec configure` when the user
     opts in. They are **not** part of the security floor in
@@ -198,7 +198,10 @@ existing deny rule.
     `deny-workspace-paths.txt` is added to both arrays if it
     isn't already there, and **no existing entry is ever
     removed** (so user-added external entries like `~/.ssh/` are
-    preserved across re-runs). Idempotent — running twice with
+    preserved across re-runs). The same run adds `Read(...)` /
+    `Edit(...)` rules for each entry to `permissions.deny`, with the
+    same set-style, never-remove merge; `WebFetch` and `WebSearch`
+    stay in that list. Idempotent — running twice with
     the same input must leave the file byte-identical. Skills may
     read these keys but must not write to them.
   - `claude-sec configure` is the **only** sanctioned writer of

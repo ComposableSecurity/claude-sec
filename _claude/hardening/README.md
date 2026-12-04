@@ -2,7 +2,8 @@
 
 This directory contains a small, standard-library-only Python hook that
 restricts which paths Claude Code's file tools (`Read`, `Write`, `Edit`,
-`MultiEdit`, `NotebookEdit`) are allowed to touch in this project.
+`MultiEdit`, `NotebookEdit`) and search tools (`Grep`, `Glob`) are
+allowed to touch in this project.
 
 `.claude/settings.json` also registers two separate `"type":
 "prompt"` PreToolUse hooks — one for `mcp__.*` (MCP tool review via
@@ -17,7 +18,7 @@ It complements Claude Code's built-in sandboxing:
 - **Sandboxing** restricts Bash and subprocess behavior (including
   filesystem and network reachability for `Bash` calls).
 - **These hooks** protect the Claude Code file tools (`Read`, `Write`,
-  `Edit`, `MultiEdit`, `NotebookEdit`), which run inside the agent
+  `Edit`, `MultiEdit`, `NotebookEdit`, `Grep`, `Glob`), which run inside the agent
   itself and are not governed by the Bash sandbox.
 
 Settings (sandbox, permissions, hook wiring) live in
@@ -38,18 +39,26 @@ implementation and the path-policy behavior.
 
 ## Policy order
 
-For every Read / Write / Edit / MultiEdit / NotebookEdit call the
-script evaluates the target path (`tool_input.file_path`, or
-`tool_input.notebook_path` for `NotebookEdit`) in this exact order:
+For every Read / Write / Edit / MultiEdit / NotebookEdit / Grep /
+Glob call the script evaluates the target path in this exact order.
+The target is `tool_input.file_path`, `tool_input.notebook_path` for
+`NotebookEdit`, or `tool_input.path` for `Grep` and `Glob`. For the
+two search tools a missing `path` means the session's current
+directory (the event's `cwd`), a relative `path` is resolved against
+that directory, and for `Glob` the fixed part of `pattern` before
+the first wildcard is appended (so `../../etc/*` is checked as
+`<path>/../../etc`). This use of `cwd` only picks the directory
+being searched; it never moves the workspace root.
 
-1. **Allow** if the tool is `Read` **and** the target matches an
-   entry in `allow-paths.txt`.
+1. **Allow** if the tool is read-shaped (`Read`, `Grep`, `Glob`)
+   **and** the target matches an entry in `allow-paths.txt`.
 2. **Deny** if the target is outside the workspace root. The
    workspace root is the project root, i.e. the parent of the
    `.claude/` directory this hook is installed in. It stays the same
    for the whole session and does not follow the `cwd` field of the
-   PreToolUse event, which changes after `cd` or a worktree switch. Relative entries in both policy files are
-   resolved against the same fixed root.
+   PreToolUse event, which changes after `cd` or a worktree switch.
+   Relative entries in both policy files are resolved against the
+   same fixed root.
 3. **Deny** if the target is **anywhere inside `.claude/`**
    (implicit protection of the hardening config).
    *Exceptions:*
@@ -84,6 +93,13 @@ In short: allow specified paths first **for reads only**, then deny
 everything else outside the workspace, then deny everything inside
 `.claude/` (with one narrow exception for first-time setup), then
 deny configured paths inside the workspace.
+
+The hook sees only the directory a search starts in, not the files
+the search then opens. `Grep` on `secrets/` is denied when
+`secrets/` is on the deny list, but `Grep` on the project root is
+allowed and can still match inside `secrets/`. The native
+`Read(...)` deny rules that `claude-sec update-paths` writes cover
+that case; see the root README.
 
 `allow-paths.txt` grants **read-only** access. The write-shaped tools
 (`Write`, `Edit`, `MultiEdit`, `NotebookEdit`) skip step 1 entirely,

@@ -11,7 +11,8 @@
 #                  Requires python3.
 #   update-paths   Mirror every active rule from
 #                  ./.claude/hardening/deny-workspace-paths.txt into
-#                  sandbox.filesystem.denyRead and denyWrite in
+#                  sandbox.filesystem.denyRead and denyWrite, and as
+#                  Read(...) / Edit(...) rules into permissions.deny, in
 #                  ./.claude/settings.json. Set-style merge: never removes
 #                  entries already in those lists. Idempotent. Requires python3.
 #   update         git pull --ff-only inside this checkout.
@@ -137,8 +138,9 @@ ${C_BOLD}SUBCOMMANDS${C_RESET}
                    ${C_DIM}./.claude/settings.json${C_RESET}. Idempotent — safe to re-run.
     ${C_GREEN}update-paths${C_RESET}   Mirror every active rule from
                    ${C_DIM}./.claude/hardening/deny-workspace-paths.txt${C_RESET} into
-                   ${C_DIM}sandbox.filesystem.denyRead${C_RESET} and ${C_DIM}denyWrite${C_RESET} in
-                   ${C_DIM}./.claude/settings.json${C_RESET}. Set-style merge — never
+                   ${C_DIM}sandbox.filesystem.denyRead${C_RESET} and ${C_DIM}denyWrite${C_RESET}, and as
+                   Read/Edit rules into ${C_DIM}permissions.deny${C_RESET}, in
+                   ${C_DIM}./.claude/settings.json${C_RESET}. Set-style merge, never
                    removes existing entries. Idempotent.
     ${C_GREEN}update${C_RESET}         ${C_DIM}git pull --ff-only${C_RESET} inside this checkout.
     ${C_GREEN}self-install${C_RESET}   Symlink this script into ${C_DIM}BIN_DIR${C_RESET} so 'claude-sec'
@@ -363,19 +365,19 @@ cmd_update_paths() {
     fi
     rm -f "$backup"
 
-    # Helper prints three space-separated counts on stdout:
-    # total_rules added_read added_write
-    local total_rules added_read added_write
-    read -r total_rules added_read added_write <<EOF
+    # Helper prints four space-separated counts on stdout:
+    # total_rules added_read added_write added_perm
+    local total_rules added_read added_write added_perm
+    read -r total_rules added_read added_write added_perm <<EOF
 $stats
 EOF
 
     if [ "${total_rules:-0}" -eq 0 ]; then
-        ok "no active rules in deny-workspace-paths.txt — nothing to mirror"
-    elif [ "${added_read:-0}" -eq 0 ] && [ "${added_write:-0}" -eq 0 ]; then
-        ok "all $total_rules rule(s) already present in denyRead and denyWrite (no changes)"
+        ok "no active rules in deny-workspace-paths.txt, nothing to mirror"
+    elif [ "${added_read:-0}" -eq 0 ] && [ "${added_write:-0}" -eq 0 ] && [ "${added_perm:-0}" -eq 0 ]; then
+        ok "all $total_rules rule(s) already present in denyRead, denyWrite and permissions.deny (no changes)"
     else
-        ok "mirrored $total_rules rule(s): $added_read new in denyRead, $added_write new in denyWrite (existing entries preserved)"
+        ok "mirrored $total_rules rule(s): $added_read new in denyRead, $added_write new in denyWrite, $added_perm new in permissions.deny (existing entries preserved)"
     fi
 }
 
@@ -418,8 +420,30 @@ for key, val in (("denyRead", deny_read), ("denyWrite", deny_write)):
         print(f"error: sandbox.filesystem.{key} is not an array in settings.json", file=sys.stderr)
         sys.exit(1)
 
+perms = settings.setdefault("permissions", {})
+if not isinstance(perms, dict):
+    print("error: permissions is not an object in settings.json", file=sys.stderr)
+    sys.exit(1)
+perm_deny = perms.setdefault("deny", [])
+if not isinstance(perm_deny, list):
+    print("error: permissions.deny is not an array in settings.json", file=sys.stderr)
+    sys.exit(1)
+
+def native_path(rule):
+    # Permission rules use `//abs` for absolute paths, `~/` for the
+    # home directory and `/rel` for paths relative to the project root.
+    path = rule.rstrip("/") or "/"
+    if path.startswith("~/"):
+        return path
+    if path.startswith("/"):
+        return "/" + path
+    if path.startswith("./"):
+        path = path[2:]
+    return "/" + path
+
 added_read = 0
 added_write = 0
+added_perm = 0
 for rule in rules:
     if rule not in deny_read:
         deny_read.append(rule)
@@ -427,6 +451,14 @@ for rule in rules:
     if rule not in deny_write:
         deny_write.append(rule)
         added_write += 1
+    # Native Read/Edit deny rules: Claude Code also applies Read
+    # rules to Grep and Glob, which the hook can only check by the
+    # directory a search starts in.
+    p = native_path(rule)
+    for perm in (f"Read({p})", f"Read({p}/**)", f"Edit({p})", f"Edit({p}/**)"):
+        if perm not in perm_deny:
+            perm_deny.append(perm)
+            added_perm += 1
 
 # Atomic in-place write.
 tmp = dest + ".tmp"
@@ -435,7 +467,7 @@ with open(tmp, "w", encoding="utf-8") as f:
     f.write("\n")
 os.replace(tmp, dest)
 
-print(f"{len(rules)} {added_read} {added_write}")
+print(f"{len(rules)} {added_read} {added_write} {added_perm}")
 PYEOF
 }
 
