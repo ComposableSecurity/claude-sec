@@ -30,7 +30,9 @@ and does not start with `#`).
   > To re-run this skill, clear (or delete) every active rule
   > from `.claude/hardening/deny-workspace-paths.txt` yourself
   > (from outside Claude Code or from a Bash shell), then start
-  > a new session and ask me again."
+  > a new session and ask me again. To add newly created secret
+  > files instead, run `claude-sec scan` in a terminal at the
+  > project root."
 
   Do not proceed past this point.
 

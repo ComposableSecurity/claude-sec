@@ -18,6 +18,8 @@
 #                  Read(...) / Edit(...) rules into permissions.deny, in
 #                  ./.claude/settings.json. Set-style merge: never removes
 #                  entries already in those lists. Idempotent. Requires python3.
+#   scan           Find credential-shaped files in the project, add the
+#                  ones you confirm to the deny list and run update-paths.
 #   guidance       Review the claude-security-guidance.md draft at the
 #                  project root and install it into ./.claude/ (or keep
 #                  an empty, locked file if it is not accepted).
@@ -155,6 +157,10 @@ ${C_BOLD}SUBCOMMANDS${C_RESET}
                    Read/Edit rules into ${C_DIM}permissions.deny${C_RESET}, in
                    ${C_DIM}./.claude/settings.json${C_RESET}. Set-style merge, never
                    removes existing entries. Idempotent.
+    ${C_GREEN}scan${C_RESET}           Find credential-shaped files in the project (.env, keys,
+                   certificates, tokens, ...), add the ones you confirm to
+                   ${C_DIM}deny-workspace-paths.txt${C_RESET} and run ${C_DIM}update-paths${C_RESET}. Re-run it
+                   when new secret files appear; only new ones are offered.
     ${C_GREEN}guidance${C_RESET}       Show the ${C_DIM}claude-security-guidance.md${C_RESET} draft written by
                    the guidance skill and, after you confirm it, install it
                    into ${C_DIM}./.claude/${C_RESET}. Without a confirmed draft an empty,
@@ -208,13 +214,21 @@ cmd_dot() {
     fi
 
     printf '\n'
+    if confirm_yes "scan the project for credential-shaped files now (recommended)?"; then
+        printf '\n'
+        cmd_scan
+    else
+        note "you can run ${C_BOLD}claude-sec scan${C_RESET}${C_DIM} from this directory whenever you're ready"
+    fi
+
+    printf '\n'
     note "next, in Claude Code (open this project):"
     if grep -qE '^[^[:space:]#]' "$dest/hardening/deny-workspace-paths.txt" 2>/dev/null; then
-        note "  • the deny list already has rules; run ${C_BOLD}claude-sec update-paths${C_RESET}${C_DIM} to"
-        note "    mirror them into the sandbox and permissions.deny"
+        note "  • the deny list has rules; after editing it by hand, run"
+        note "    ${C_BOLD}claude-sec update-paths${C_RESET}${C_DIM}, and re-run ${C_BOLD}claude-sec scan${C_RESET}${C_DIM} when new secret files appear"
     else
-        note "  • run the ${C_BOLD}/claude-sec-fill-deny-paths${C_RESET}${C_DIM} skill to scan the project"
-        note "    for sensitive files and populate the deny list"
+        note "  • run ${C_BOLD}claude-sec scan${C_RESET}${C_DIM}, or the ${C_BOLD}/claude-sec-fill-deny-paths${C_RESET}${C_DIM} skill,"
+        note "    to find sensitive files and populate the deny list"
     fi
     note "  • if you enabled the security-guidance plugin, run the"
     note "    ${C_BOLD}/claude-sec-generate-security-guidance${C_RESET}${C_DIM} skill afterwards"
@@ -416,7 +430,11 @@ cmd_configure() {
             fi
         fi
 
-        if confirm "enable this feature?"; then
+        local ask=confirm
+        if [ "$(_feature_meta "$feature_file" recommended)" = "true" ]; then
+            ask=confirm_yes
+        fi
+        if "$ask" "enable this feature?"; then
             if ! _feature_apply "$feature_file" "$dest_settings" "$floor_settings"; then
                 warn "failed to apply $title — restoring previous settings"
                 cp "$backup" "$dest_settings"
@@ -436,6 +454,117 @@ cmd_configure() {
 
     if _plugin_enabled "$dest_settings"; then
         _guidance_lock "$PWD/$DEST_NAME"
+    fi
+}
+
+# `scan`: deterministic search for credential-shaped files. Lists the
+#          ones the deny list does not cover yet, appends them after
+#          the user confirms, and mirrors the list with update-paths.
+cmd_scan() {
+    local deny_paths_file="$PWD/$DEST_NAME/hardening/deny-workspace-paths.txt"
+
+    [ -f "$PWD/$DEST_NAME/settings.json" ] || \
+        die "no $DEST_NAME/settings.json found in current directory, run 'claude-sec .' first"
+    [ -f "$deny_paths_file" ] || \
+        die "no $DEST_NAME/hardening/deny-workspace-paths.txt found, run 'claude-sec .' first"
+    command -v python3 >/dev/null 2>&1 || \
+        die "python3 is required for 'scan' but was not found on PATH"
+
+    step "scanning $PWD for credential-shaped files"
+    local found
+    found="$(python3 - "$PWD" "$deny_paths_file" <<'PYEOF'
+import fnmatch, os, sys
+
+root, deny_file = sys.argv[1], sys.argv[2]
+
+FILE_PATTERNS = [
+    ".env", ".env.*", "*.pem", "*.key", "*.p12", "*.pfx", "*.jks",
+    "*.keystore", "*.kdbx", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519",
+    ".netrc", ".npmrc", ".pypirc", ".htpasswd", ".git-credentials",
+    "*.tfstate", "*.tfstate.backup", "credentials.json",
+    "credentials*.json", "service-account*.json", "*.ovpn",
+]
+# Templates that are meant to be shared.
+ENV_TEMPLATES = {"example", "sample", "template", "dist", "defaults"}
+DIR_NAMES = {"secrets", ".secrets", "private_keys"}
+SKIP_DIRS = {".git", ".hg", ".svn", ".claude", "node_modules", ".venv",
+             "venv", "__pycache__", ".tox", ".mypy_cache"}
+
+def secret_file(name):
+    low = name.lower()
+    if low.startswith(".env.") and low.rsplit(".", 1)[-1] in ENV_TEMPLATES:
+        return False
+    return any(fnmatch.fnmatchcase(low, p) for p in FILE_PATTERNS)
+
+def covered(rel, entries):
+    for e in entries:
+        e = os.path.normpath(e.rstrip("/"))
+        if rel == e or rel.startswith(e + os.sep):
+            return True
+    return False
+
+entries = []
+with open(deny_file, encoding="utf-8") as f:
+    for line in f:
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        p = os.path.expanduser(line)
+        if os.path.isabs(p):
+            p = os.path.relpath(p, root)
+        entries.append(p)
+
+found = []
+for cur, dirs, files in os.walk(root):
+    rel_dir = os.path.relpath(cur, root)
+    keep = []
+    for d in sorted(dirs):
+        if d in SKIP_DIRS:
+            continue
+        rel = os.path.normpath(os.path.join(rel_dir, d))
+        if d.lower() in DIR_NAMES:
+            if not covered(rel, entries):
+                found.append(rel + "/")
+            continue
+        keep.append(d)
+    dirs[:] = keep
+    for name in sorted(files):
+        if secret_file(name):
+            rel = os.path.normpath(os.path.join(rel_dir, name))
+            if not covered(rel, entries):
+                found.append(rel)
+
+for rel in found:
+    # One entry per line; skip names that would break the file format.
+    if "\n" in rel or "\r" in rel or rel.startswith("#") or rel != rel.strip():
+        print(f"warning: skipped a name that cannot be listed: {rel!r}", file=sys.stderr)
+        continue
+    print(rel)
+PYEOF
+)" || die "scan failed"
+
+    if [ -z "$found" ]; then
+        ok "no new credential-shaped files found"
+    else
+        local count
+        count="$(printf '%s\n' "$found" | wc -l | tr -d ' ')"
+        note "found $count path(s) not covered by the deny list:"
+        printf '%s\n' "$found" | sed 's/^/      /' | cat -v
+        printf '\n'
+        note "edit $DEST_NAME/hardening/deny-workspace-paths.txt afterwards to drop false positives"
+        if confirm_yes "add them to the deny list?"; then
+            {
+                printf '\n# added by claude-sec scan on %s\n' "$(date +%Y-%m-%d)"
+                printf '%s\n' "$found"
+            } >> "$deny_paths_file"
+            ok "added $count path(s) to $DEST_NAME/hardening/deny-workspace-paths.txt"
+        else
+            note "deny list not changed"
+        fi
+    fi
+
+    if grep -qE '^[^[:space:]#]' "$deny_paths_file" 2>/dev/null; then
+        cmd_update_paths
     fi
 }
 
@@ -578,7 +707,9 @@ try:
 except Exception:
     sys.exit(0)
 val = data.get(sys.argv[2], "")
-if isinstance(val, str):
+if val is True:
+    print("true")
+elif isinstance(val, str):
     print(val)
 PYEOF
 }
@@ -848,6 +979,7 @@ main() {
         .|dot)            cmd_dot "$@" ;;
         configure)        cmd_configure "$@" ;;
         update-paths)     cmd_update_paths "$@" ;;
+        scan)             cmd_scan "$@" ;;
         guidance)         cmd_guidance "$@" ;;
         update)           cmd_update "$@" ;;
         self-install)     cmd_self_install "$@" ;;

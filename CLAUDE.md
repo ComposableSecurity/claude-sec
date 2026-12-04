@@ -10,7 +10,8 @@ as active config while we are working on the tool itself.
 The hardening scope is:
 
 - `claude-sec` (the installer + configurator script at the repo
-  root; provides `.`, `configure`, `update`, `self-install`)
+  root; provides `.`, `configure`, `scan`, `update-paths`,
+  `guidance`, `update`, `self-install`)
 - `_claude/settings.json` (the **security floor** —
   `claude-sec .` copies it to `.claude/settings.json` at install
   time. Holds only the core floor; optional features are added by
@@ -20,7 +21,7 @@ The hardening scope is:
 - `_claude/hardening/features/*.json` (optional-feature snippets
   that `claude-sec configure` merges into `.claude/settings.json` —
   native workspace boundary, security-guidance plugin, Bash review
-  prompt, MCP audit prompt)
+  prompt, MCP audit prompt, home credential stores)
 - `_claude/hardening/features/README.md` (feature-file format +
   merge semantics)
 - `_claude/skills/claude-sec-fill-deny-paths/SKILL.md` (scans
@@ -215,7 +216,16 @@ more than one hard link.
     nothing was accepted) and be listed in
     `sandbox.filesystem.denyWrite`; `claude-sec configure` and
     `claude-sec guidance` add those two entries.
-  - Apart from those entries and the template default,
+  - The floor's `Read(/**/<name>)` / `Edit(/**/<name>)` rules for
+    common secret file names in `permissions.deny` must stay. Keep
+    the leading `/` (project-root relative) and do not add patterns
+    that also match shared templates such as `.env.example`.
+  - `claude-sec scan` only appends entries to
+    `deny-workspace-paths.txt` after the user confirms the list, and
+    then runs `claude-sec update-paths`. It never removes entries.
+  - Apart from those entries, the template default and the
+    home-credential-stores feature snippet (applied by
+    `claude-sec configure`),
     `sandbox.filesystem.denyRead` and `sandbox.filesystem.denyWrite`
     must only be written by `claude-sec update-paths`. Its merge
     is set-style: every active rule from

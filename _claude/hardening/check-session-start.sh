@@ -99,24 +99,22 @@ workspace deny list has not been populated yet
 The default policy is in force, but no project-specific deny
 rules have been written.
 
-To scan the project and populate the deny list, run the skill:
+To populate the deny list, run this in a terminal at the
+project root (deterministic scan, you confirm the list, and it
+mirrors the result into the sandbox):
+
+    claude-sec scan
+
+or ask the agent to look for sensitive files with the skill:
 
     /claude-sec-fill-deny-paths
 
-After it finishes, two follow-ups are available from a terminal
-at the project root:
+After the skill finishes, run claude-sec update-paths in a
+terminal to mirror the deny list into the sandbox.
 
-  1. claude-sec update-paths   — mirror the workspace deny list
-                                 into sandbox.filesystem and add
-                                 external sensitive paths
-                                 (~/.ssh/, ~/.aws/credentials, ...)
-                                 to denyRead.
-
-  2. claude-sec configure      — enable optional layers
-                                 (native workspace boundary,
-                                 security-guidance plugin, Bash
-                                 review prompt, MCP audit
-                                 prompt). Idempotent.
+Optional layers (native workspace boundary, security-guidance
+plugin, Bash review prompt, MCP audit prompt, home credential
+stores) are enabled with claude-sec configure.
 
 If you enable the security-guidance plugin, also run the
 /claude-sec-generate-security-guidance skill afterwards — it
@@ -212,9 +210,9 @@ done
 # Build a short list of which skills the user should be asked about
 # (one or both, depending on which checks fired).
 if [ "$deny_paths_empty" = true ] && [ "$guidance_missing" = true ]; then
-    asks="ask the user whether they want to run /claude-sec-fill-deny-paths first (recommended), and remind them that /claude-sec-generate-security-guidance is available afterwards"
+    asks="recommend running claude-sec scan in a terminal, or ask whether they want to run /claude-sec-fill-deny-paths instead, and remind them that /claude-sec-generate-security-guidance is available afterwards"
 elif [ "$deny_paths_empty" = true ]; then
-    asks="ask the user whether they want to run /claude-sec-fill-deny-paths now"
+    asks="recommend running claude-sec scan in a terminal, or ask whether they want to run /claude-sec-fill-deny-paths instead"
 elif [ "$guidance_missing" = true ]; then
     asks="ask the user whether they want to run /claude-sec-generate-security-guidance now"
 else

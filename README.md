@@ -6,8 +6,10 @@ project with a single command — `claude-sec .` (see
 does four things:
 
 1. Ships a defensive `.claude/settings.json` that enables Claude Code's
-   sandbox, blocks network access by default, and denies `WebFetch` /
-   `WebSearch`.
+   sandbox, blocks network access by default, denies `WebFetch` /
+   `WebSearch`, and denies the file tools on common secret file names
+   (`.env`, private keys, certificates, token files) anywhere in the
+   project.
 2. Adds a `PreToolUse` hook that constrains which paths Claude Code's
    file and search tools (`Read`, `Write`, `Edit`, `MultiEdit`,
    `NotebookEdit`, `Grep`, `Glob`) are allowed to touch, via two
@@ -47,12 +49,15 @@ git clone https://github.com/ComposableSecurity/claude-sec ~/.claude-sec     # p
 cd ~/.claude-sec
 ./claude-sec self-install                  # one-time: symlink into PATH
 cd ~/some-project
-claude-sec .                               # drop the security floor into ./.claude and optionally configure additional layers
-# then open Claude Code in this project and run:
-#   /claude-sec-fill-deny-paths               (scans + populates the deny list)
+claude-sec .                               # drop the security floor into ./.claude, optionally configure additional layers,
+                                           # and scan for secret files (claude-sec scan) before the first session
+# then open Claude Code in this project; optionally run:
+#   /claude-sec-fill-deny-paths               (AI scan, only while the deny list is still empty)
 #   /claude-sec-generate-security-guidance    (only if you enabled the plugin)
-# after the deny list is filled, back in your terminal:
+# after editing the deny list by hand, back in your terminal:
 claude-sec update-paths                    # mirror the deny list into sandbox.filesystem and permissions.deny
+# when new secret files appear later:
+claude-sec scan
 ```
 
 To upgrade later:
@@ -88,9 +93,10 @@ with `.claude/`. Upgrading needs `python3`.
 
 | Subcommand | What it does |
 | --- | --- |
-| `claude-sec .` | Drops a minimal **security floor** into `./.claude` (sandbox, permissions, file-access hook, SessionStart nudge). Optional layers are **not** included here. If `./.claude` already exists it is upgraded in place: backup first, policy files and extra settings kept (see above). |
+| `claude-sec .` | Drops a minimal **security floor** into `./.claude` (sandbox, permissions, file-access hook, SessionStart nudge). Optional layers are **not** included here. If `./.claude` already exists it is upgraded in place: backup first, policy files and extra settings kept (see above). Then offers `claude-sec configure` and `claude-sec scan`. |
 | `claude-sec configure` | Interactively walks each optional layer (native workspace boundary, security-guidance plugin, Bash review prompt, MCP audit prompt) read from this checkout's `_claude/hardening/features/` (not from the project) and merges the chosen ones into `./.claude/settings.json`. A snippet that would change a value of the security floor or replace a floor hook is refused. Idempotent — safe to re-run. Requires `python3`. |
 | `claude-sec guidance` | Shows the `claude-security-guidance.md` draft at the project root (written by the guidance skill) and, after you confirm it, installs it as `./.claude/claude-security-guidance.md`, where the security-guidance plugin reads it. If you do not confirm, the installed file stays as it was (an empty file if there was none). Either way both guidance files the plugin reads (`claude-security-guidance.md` and `claude-security-guidance.local.md` in `./.claude/`) exist and are added to `sandbox.filesystem.denyWrite`. See [Step 4](#step-4--claude-sec-generate-security-guidance-and-claude-sec-guidance-optional). Requires `python3`. |
+| `claude-sec scan` | Deterministic scan of the project for credential-shaped files and directories (`.env` and `.env.*` except templates such as `.env.example`, `*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.jks`, `*.keystore`, `*.kdbx`, SSH private keys, `.netrc`, `.npmrc`, `.pypirc`, `.htpasswd`, `.git-credentials`, `*.tfstate`, `credentials*.json`, `service-account*.json`, `*.ovpn`, and `secrets/`, `.secrets/`, `private_keys/` directories). Skips `.git`, `.claude`, `node_modules` and virtualenvs. Lists only paths the deny list does not cover yet, appends them to `./.claude/hardening/deny-workspace-paths.txt` after you confirm, then runs `update-paths`. Re-run it when new secret files appear. Requires `python3`. |
 | `claude-sec update-paths` | Mirrors every active rule from `./.claude/hardening/deny-workspace-paths.txt` into `sandbox.filesystem.denyRead` and `sandbox.filesystem.denyWrite`, and as `Read(...)` / `Edit(...)` rules into `permissions.deny`, in `./.claude/settings.json`. Set-style merge: adds missing rules, never removes existing entries (so user-added external paths like `~/.ssh/` survive re-runs). Idempotent. Requires `python3`. |
 | `claude-sec update` | `git pull --ff-only` inside the cloned repo. |
 | `claude-sec self-install` | Symlinks the script into `$CLAUDE_SEC_BIN_DIR/claude-sec` so it works from any directory. **Does not clone or move the repo** — the symlink resolves back through to it. |
@@ -113,9 +119,21 @@ supported by this version.
 ## First-time setup
 
 First-time setup is split between **the command line** (where
-you pick which optional security layers to enable) and **two
-skills in Claude Code** (where the agent does the
-project-specific work that needs Claude's reasoning).
+you pick which optional security layers to enable and build the
+deny list) and **two skills in Claude Code** (where the agent does
+the project-specific work that needs Claude's reasoning).
+
+The protection does not depend on the agent. Before the first
+session the floor already denies the file tools on common secret
+file names anywhere in the project (see
+[`permissions.deny`](#permissionsdeny)), and `claude-sec .` offers
+`claude-sec scan`, a deterministic scan that fills
+`deny-workspace-paths.txt` after you confirm the list and mirrors
+it into the sandbox. The deny-paths skill (Step 2) is an optional
+extra for files a name-based scan cannot recognise; it only runs
+while the deny list is still empty, so after a scan you extend the
+list by hand (then `claude-sec update-paths`) or with another
+`claude-sec scan`.
 
 ### Step 1 — `claude-sec configure`
 
@@ -129,6 +147,8 @@ layer and asks y/n:
 - the `security-guidance@claude-plugins-official` plugin
 - the Bash review prompt (`hooks.PreToolUse[Bash]`)
 - the MCP audit prompt (`hooks.PreToolUse[mcp__.*]`)
+- home credential stores in `sandbox.filesystem.denyRead`
+  (recommended, so the prompt defaults to yes)
 
 Whatever you say "yes" to is merged into `.claude/settings.json`.
 Anything you decline is simply left out. The merge is idempotent —
@@ -143,7 +163,8 @@ Open Claude Code in the project and run the
 1. Refuse with a clear message if
    `.claude/hardening/deny-workspace-paths.txt` already has any
    active rules. (Re-running requires clearing the file from
-   outside Claude Code.)
+   outside Claude Code; to add newly created secret files, use
+   `claude-sec scan` instead.)
 2. Walk the workspace for credential- and secret-shaped files
    (`.env`, `.env.*`, `secrets/`, `*.pem`, cloud-creds JSON,
    SSH/PGP keys, DB dumps, anything in `.gitignore` that looks
@@ -329,11 +350,18 @@ This section documents every parameter used in `.claude/settings.json`.
 - **Controls:** Read scope visible to sandboxed processes (Bash and
   any other subprocess launched through the sandbox). `allowRead`
   is the read allowlist; `denyRead` carves holes out of it. Both
-  ship empty in the template; the future
-  `claude-sec update-paths` subcommand populates `denyRead` with
-  both the workspace deny list (mirrored from
-  `deny-workspace-paths.txt`) and external sensitive paths the
-  user picks.
+  ship empty in the template. `claude-sec update-paths` adds the
+  workspace deny list (mirrored from `deny-workspace-paths.txt`).
+- **Added by `claude-sec configure` (optional, recommended):** the
+  "Home credential stores" feature adds `~/.ssh`, `~/.aws`,
+  `~/.azure`, `~/.config/gcloud`, `~/.gnupg`, `~/.kube`,
+  `~/.docker/config.json`, `~/.netrc`, `~/.npmrc`, `~/.pypirc` and
+  `~/.git-credentials` to `denyRead`. The sandbox reads the whole
+  filesystem by default, so without these entries a sandboxed
+  `cat ~/.aws/credentials` works. Trade-off: sandboxed git over
+  SSH, `aws`, `az`, `gcloud`, `kubectl` and authenticated `npm` /
+  `pip` stop working. Status: `requires verification` for entries
+  whose path does not exist on the host.
 - **Why:** Leaving `allowRead` empty defers to the sandbox's own
   default read scope rather than asserting a workspace-wide
   allowlist that could mask a narrower default. Extending
@@ -467,11 +495,26 @@ This section documents every parameter used in `.claude/settings.json`.
 
 ### `permissions.deny`
 
-- **Value:** `["WebFetch", "WebSearch"]`
+- **Value:** `WebFetch`, `WebSearch`, and `Read(/**/<name>)` plus
+  `Edit(/**/<name>)` for each of these names: `.env`, `.env.local`,
+  `.env.*.local`, `.env.production`, `.env.staging`, `*.pem`,
+  `*.key`, `*.p12`, `*.pfx`, `*.jks`, `*.keystore`, `*.kdbx`,
+  `id_rsa`, `id_dsa`, `id_ecdsa`, `id_ed25519`, `.netrc`, `.npmrc`,
+  `.pypirc`, `.htpasswd`, `*.tfstate`, `*.tfstate.backup`,
+  `credentials.json`, `service-account*.json`.
 - **Controls:** Tools / patterns Claude Code must refuse.
 - **Why:** `WebFetch` and `WebSearch` reach out to the network from the
   agent itself, bypassing the Bash sandbox. They are denied here as part
-  of the defensive default.
+  of the defensive default. The name rules protect secret files from
+  the first session on, including files created later, without
+  waiting for the deny list. A leading `/` makes the pattern relative
+  to the project root, so `/**/.env` matches `.env` in every
+  directory of the project whatever the current directory is (a
+  plain `**/.env` is relative to the current directory and misses
+  files above it). `.env.*` is deliberately not listed: deny rules
+  have no exceptions, and it would also block `.env.example`. Deny
+  rules cannot be overridden by allow rules; to read such a file,
+  remove the rule from `.claude/settings.json` outside Claude Code.
 - **Added by `claude-sec update-paths`:** `Read(...)` and `Edit(...)`
   rules for every entry in `deny-workspace-paths.txt` (see
   [Step 3](#step-3--claude-sec-update-paths)). Claude Code applies
