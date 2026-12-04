@@ -212,6 +212,11 @@ existing deny rule.
     `matcher`, scalar arrays merge as a set. Do not change those
     semantics or duplicates and replacements will start happening
     on re-runs.
+  - `claude-sec .` must never delete an existing `.claude/`. On an
+    existing directory it upgrades in place: back up first, keep
+    `deny-workspace-paths.txt`, `allow-paths.txt` and files the
+    template does not ship, and merge the previous `settings.json`
+    into the floor so floor values win and no extra entry is lost.
   - Do not change the `.sh` wrapper's missing-Python behavior from
     "fail closed" to "fail open". A host without Python must not
     silently bypass the policy.

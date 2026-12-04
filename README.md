@@ -58,12 +58,36 @@ To upgrade later:
 
 ```bash
 claude-sec update                          # git pull inside the cloned repo
-cd ~/some-project && claude-sec .          # re-install the security floor and re-confirm optional layers (idempotent)
+cd ~/some-project && claude-sec .          # upgrade the security floor in place and re-confirm optional layers
 ```
+
+Running `claude-sec .` in a project that already has `.claude/`
+upgrades it in place instead of replacing it:
+
+1. The whole `.claude/` directory (except `worktrees/` and earlier
+   backups) is archived to
+   `.claude/hardening/backups/claude-<timestamp>.tar.gz` before
+   anything changes.
+2. The template files are copied over it. Files the template does
+   not ship, such as `settings.local.json`, other skills or
+   worktrees, are left alone.
+3. `deny-workspace-paths.txt` and `allow-paths.txt` are put back as
+   they were, so the project's policy is not reset (and the one-shot
+   write window of the deny list stays closed).
+4. The previous `settings.json` is merged into the new security
+   floor: every key the floor sets gets the floor value, arrays such
+   as `permissions.deny` and `sandbox.filesystem.denyRead` keep the
+   previous entries plus the floor ones, and keys the floor does not
+   set (enabled plugins, optional prompt hooks, the native workspace
+   boundary, ...) are kept. Old copies of this tool's own hook
+   entries are replaced by the current ones.
+
+To see what changed, extract the backup somewhere and compare it
+with `.claude/`. Upgrading needs `python3`.
 
 | Subcommand | What it does |
 | --- | --- |
-| `claude-sec .` | Drops a minimal **security floor** into `./.claude` (sandbox, permissions, file-access hook, SessionStart nudge). Optional layers are **not** included here. |
+| `claude-sec .` | Drops a minimal **security floor** into `./.claude` (sandbox, permissions, file-access hook, SessionStart nudge). Optional layers are **not** included here. If `./.claude` already exists it is upgraded in place: backup first, policy files and extra settings kept (see above). |
 | `claude-sec configure` | Interactively walks each optional layer (native workspace boundary, security-guidance plugin, Bash review prompt, MCP audit prompt) read from `./.claude/hardening/features/` and merges the chosen ones into `./.claude/settings.json`. Idempotent — safe to re-run. Requires `python3`. |
 | `claude-sec update-paths` | Mirrors every active rule from `./.claude/hardening/deny-workspace-paths.txt` into `sandbox.filesystem.denyRead` and `sandbox.filesystem.denyWrite`, and as `Read(...)` / `Edit(...)` rules into `permissions.deny`, in `./.claude/settings.json`. Set-style merge: adds missing rules, never removes existing entries (so user-added external paths like `~/.ssh/` survive re-runs). Idempotent. Requires `python3`. |
 | `claude-sec update` | `git pull --ff-only` inside the cloned repo. |

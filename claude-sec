@@ -3,7 +3,9 @@
 #
 # Subcommands:
 #   .              Copy this checkout's _claude/ template into ./.claude
-#                  in the current working directory.
+#                  in the current working directory. An existing
+#                  ./.claude is upgraded in place (backup first; policy
+#                  files, extra settings and other files are kept).
 #   configure      Interactively enable optional security features (the
 #                  native workspace boundary, the security-guidance
 #                  plugin, the Bash review prompt, the MCP audit
@@ -170,14 +172,17 @@ cmd_dot() {
     if [ -e "$dest" ]; then
         [ -d "$dest" ] || die "destination exists and is not a directory: $dest"
         warn "destination already exists: $dest"
-        confirm "overwrite it?" || die "aborted by user"
-        rm -rf "$dest"
+        note "  template files will be updated; your deny / allow lists, extra"
+        note "  settings entries and other files in $DEST_NAME are kept, and a"
+        note "  backup is written first"
+        confirm "upgrade it?" || die "aborted by user"
+        _upgrade_existing "$src" "$dest"
+        ok "template upgraded in $dest"
+    else
+        step "copying template into $dest"
+        cp -R "$src" "$dest"
+        ok "template installed to $dest"
     fi
-
-    step "copying template into $dest"
-    cp -R "$src" "$dest"
-
-    ok "template installed to $dest"
     check_claude_version
     printf '\n'
 
@@ -190,10 +195,149 @@ cmd_dot() {
 
     printf '\n'
     note "next, in Claude Code (open this project):"
-    note "  • run the ${C_BOLD}/claude-sec-fill-deny-paths${C_RESET}${C_DIM} skill to scan the project"
-    note "    for sensitive files and populate the deny list"
+    if grep -qE '^[^[:space:]#]' "$dest/hardening/deny-workspace-paths.txt" 2>/dev/null; then
+        note "  • the deny list already has rules; run ${C_BOLD}claude-sec update-paths${C_RESET}${C_DIM} to"
+        note "    mirror them into the sandbox and permissions.deny"
+    else
+        note "  • run the ${C_BOLD}/claude-sec-fill-deny-paths${C_RESET}${C_DIM} skill to scan the project"
+        note "    for sensitive files and populate the deny list"
+    fi
     note "  • if you enabled the security-guidance plugin, run the"
     note "    ${C_BOLD}/claude-sec-generate-security-guidance${C_RESET}${C_DIM} skill afterwards"
+}
+
+# Upgrade an existing .claude/ in place instead of replacing it.
+#   1. Back up the whole directory (except worktrees/ and earlier
+#      backups) to hardening/backups/claude-<timestamp>.tar.gz.
+#   2. Copy the template over it. Files the template does not ship
+#      (settings.local.json, other skills, worktrees, ...) are kept.
+#   3. Put back the existing deny-workspace-paths.txt and
+#      allow-paths.txt, so the project's policy is not reset.
+#   4. Merge the previous settings.json into the new floor: floor
+#      values win, lists are unioned, keys the floor does not set
+#      (plugins, optional hooks, extra deny rules, ...) are kept.
+_upgrade_existing() {
+    local src="$1" dest="$2"
+    local ts backup_dir tmp_tar work f
+    command -v python3 >/dev/null 2>&1 || \
+        die "python3 is required to upgrade an existing $DEST_NAME but was not found on PATH"
+
+    ts="$(date +%Y%m%d-%H%M%S)"
+    backup_dir="$dest/hardening/backups"
+    tmp_tar="$(mktemp)"
+    tar -C "$(dirname "$dest")" \
+        --exclude="$DEST_NAME/worktrees" \
+        --exclude="$DEST_NAME/hardening/backups" \
+        -czf "$tmp_tar" "$DEST_NAME" || die "backup of $dest failed, nothing was changed"
+    mkdir -p "$backup_dir"
+    mv "$tmp_tar" "$backup_dir/claude-$ts.tar.gz"
+    chmod 600 "$backup_dir/claude-$ts.tar.gz"
+    step "backed up $dest to $backup_dir/claude-$ts.tar.gz"
+
+    work="$(mktemp -d)"
+    [ -f "$dest/settings.json" ] && cp -p "$dest/settings.json" "$work/settings.json"
+    for f in deny-workspace-paths.txt allow-paths.txt; do
+        [ -f "$dest/hardening/$f" ] && cp -p "$dest/hardening/$f" "$work/$f"
+    done
+
+    step "copying template into $dest"
+    cp -R "$src"/. "$dest"/
+
+    for f in deny-workspace-paths.txt allow-paths.txt; do
+        if [ -f "$work/$f" ]; then
+            cp -p "$work/$f" "$dest/hardening/$f"
+            note "kept existing hardening/$f"
+        fi
+    done
+
+    if [ -f "$work/settings.json" ]; then
+        if _settings_upgrade "$work/settings.json" "$dest/settings.json"; then
+            note "merged previous settings.json into the new security floor"
+        else
+            warn "could not merge the previous settings.json; the plain template is installed"
+            note "  your previous settings are in the backup above"
+        fi
+    fi
+    rm -rf "$work"
+}
+
+# Helper: merge the previous settings ($1) into the freshly copied
+# template settings ($2), in place. The template is applied as a patch
+# on top of the previous settings, so every key the floor sets keeps
+# the floor value, arrays become the union of both, and keys only the
+# previous settings had are kept. Entries for this tool's own hooks are
+# dropped from the previous settings first, so a changed matcher does
+# not leave a stale duplicate behind.
+_settings_upgrade() {
+    local old="$1" dest="$2"
+    python3 - "$old" "$dest" <<'PYEOF'
+import json, os, sys, tempfile
+
+old_path, dest_path = sys.argv[1], sys.argv[2]
+with open(old_path) as f:
+    old = json.load(f)
+with open(dest_path) as f:
+    floor = json.load(f)
+if not isinstance(old, dict):
+    sys.exit(1)
+
+OWN_HOOK_SCRIPTS = ("check-file-access.sh", "check-session-start.sh")
+
+def own(entry):
+    text = json.dumps(entry)
+    return any(name in text for name in OWN_HOOK_SCRIPTS)
+
+# Hooks are handled separately so the floor's own entries stay first
+# (hooks.PreToolUse[0] is the file-access hook) and the previous extra
+# entries (optional prompt hooks, user hooks) follow them.
+old_hooks = old.pop("hooks", None)
+if not isinstance(old_hooks, dict):
+    old_hooks = {}
+
+# Moved under "permissions" in the current floor.
+old.pop("disableBypassPermissionsMode", None)
+
+def merge(target, patch):
+    if isinstance(patch, dict) and isinstance(target, dict):
+        for k, v in patch.items():
+            target[k] = merge(target[k], v) if k in target else v
+        return target
+    if isinstance(patch, list) and isinstance(target, list):
+        out = list(target)
+        for item in patch:
+            if isinstance(item, dict) and "matcher" in item:
+                for i, existing in enumerate(out):
+                    if isinstance(existing, dict) and existing.get("matcher") == item["matcher"]:
+                        out[i] = item
+                        break
+                else:
+                    out.append(item)
+            elif item not in out:
+                out.append(item)
+        return out
+    return patch
+
+result = merge(old, floor)
+
+hooks = result.setdefault("hooks", {})
+for event, entries in old_hooks.items():
+    if not isinstance(entries, list):
+        continue
+    current = hooks.setdefault(event, [])
+    matchers = {e.get("matcher") for e in current if isinstance(e, dict)}
+    for entry in entries:
+        if own(entry):
+            continue
+        if isinstance(entry, dict) and entry.get("matcher") in matchers:
+            continue
+        current.append(entry)
+
+fd, tmp = tempfile.mkstemp(dir=os.path.dirname(dest_path), prefix=".settings.", suffix=".tmp")
+with os.fdopen(fd, "w") as f:
+    json.dump(result, f, indent=2)
+    f.write("\n")
+os.replace(tmp, dest_path)
+PYEOF
 }
 
 # `configure` — interactively enable optional security features by
