@@ -62,6 +62,20 @@ script evaluates the target path (`tool_input.file_path`, or
 4. **Deny** if the target matches an entry in `deny-workspace-paths.txt`.
 5. Otherwise **allow**.
 
+Before step 1 the script validates its inputs and fails closed.
+Each of the following is a deny, never a silent allow:
+
+- empty stdin, invalid JSON, or a JSON value that is not an object;
+- a guarded tool whose `tool_input` is missing or not an object, or
+  whose path field (`file_path` / `notebook_path`) is missing,
+  empty, or not a string;
+- `allow-paths.txt` or `deny-workspace-paths.txt` is missing or
+  cannot be read / decoded as UTF-8.
+
+A missing policy file is not treated as an empty policy. The
+valid "no entries" state is a file that contains only comments and
+blank lines (which is how both files ship in the template).
+
 In short: allow specified paths first **for reads only**, then deny
 everything else outside the workspace, then deny everything inside
 `.claude/` (with one narrow exception for first-time setup), then

@@ -87,13 +87,22 @@ def _norm_for_compare(path: Path) -> str:
     return os.path.normpath(str(path))
 
 
+class PolicyError(Exception):
+    """A policy file is missing or cannot be read."""
+
+
 def _read_policy(path: Path) -> List[str]:
-    if not path.exists():
-        return []
+    # Fail closed: a missing or unreadable policy file is NOT the same
+    # as a valid policy with no entries. A file with only comments /
+    # blank lines is the valid "no entries" state.
     try:
         text = path.read_text(encoding="utf-8")
-    except OSError:
-        return []
+    except FileNotFoundError:
+        raise PolicyError(f"policy file {path.name} is missing")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise PolicyError(
+            f"policy file {path.name} cannot be read ({type(exc).__name__})"
+        )
     entries: List[str] = []
     for raw in text.splitlines():
         line = raw.strip()
@@ -143,6 +152,7 @@ def _deny(reason: str) -> None:
 def main() -> int:
     raw = sys.stdin.read()
     if not raw.strip():
+        _deny("hardening hook received empty stdin")
         return 0
     try:
         event = json.loads(raw)
@@ -160,11 +170,18 @@ def main() -> int:
         # The matcher catches them; this script has no path to check.
         return 0
 
-    tool_input = event.get("tool_input") or {}
+    # Fail closed on a malformed payload for a guarded tool: if we
+    # cannot tell which path the tool targets, we cannot allow it.
+    tool_input = event.get("tool_input")
     if not isinstance(tool_input, dict):
+        _deny(f"{tool_name} denied: tool_input is missing or not an object")
         return 0
     file_path = tool_input.get(path_key)
     if not isinstance(file_path, str) or not file_path:
+        _deny(
+            f"{tool_name} denied: tool_input.{path_key} is missing, "
+            f"empty, or not a string"
+        )
         return 0
 
     cwd = event.get("cwd") or os.getcwd()
@@ -173,8 +190,16 @@ def main() -> int:
     claude_dir = _resolve(str(CLAUDE_DIR), workspace)
     target_in_claude = _matches(target, claude_dir)
 
-    allow_entries = _read_policy(ALLOW_PATHS_FILE)
-    deny_entries = _read_policy(DENY_PATHS_FILE)
+    try:
+        allow_entries = _read_policy(ALLOW_PATHS_FILE)
+        deny_entries = _read_policy(DENY_PATHS_FILE)
+    except PolicyError as exc:
+        _deny(
+            f"{tool_name} denied: {exc}; the file-access policy cannot be "
+            f"evaluated (target={target}). Reinstall or restore the file "
+            f"from outside Claude Code."
+        )
+        return 0
 
     # 1. Allow if target matches an explicitly allowed path AND the
     #    tool is in the read-only allowlist. Write-shaped tools never

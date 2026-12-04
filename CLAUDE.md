@@ -136,8 +136,11 @@ existing deny rule.
   and execing `check-file-access.py`, and (b) **failing closed**
   (emitting a deny JSON) if no interpreter is found. Do not put
   policy logic in this script.
-- Handle missing or invalid input safely. Treat missing policy files as
-  empty lists. Treat invalid JSON on stdin as a deny.
+- Handle missing or invalid input safely and fail closed. A missing
+  or unreadable policy file is a deny, never an empty list (a file
+  containing only comments / blank lines is the valid "no entries"
+  state). Empty stdin, invalid JSON, a non-object `tool_input`, or a
+  missing / non-string path field for a guarded tool are all denies.
 - Denial messages must include the tool name, the target path, the
   matched policy file, and the matched entry where applicable. They
   must not leak file contents.
