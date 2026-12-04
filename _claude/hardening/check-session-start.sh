@@ -96,8 +96,9 @@ at the project root:
                                  to denyRead.
 
   2. claude-sec configure      — enable optional layers
-                                 (security-guidance plugin,
-                                 Bash review prompt, MCP audit
+                                 (native workspace boundary,
+                                 security-guidance plugin, Bash
+                                 review prompt, MCP audit
                                  prompt). Idempotent.
 
 If you enable the security-guidance plugin, also run the

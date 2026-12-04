@@ -5,8 +5,9 @@
 #   .              Copy this checkout's _claude/ template into ./.claude
 #                  in the current working directory.
 #   configure      Interactively enable optional security features (the
-#                  security-guidance plugin, the Bash review prompt, the
-#                  MCP audit prompt) by merging snippets from
+#                  native workspace boundary, the security-guidance
+#                  plugin, the Bash review prompt, the MCP audit
+#                  prompt) by merging snippets from
 #                  ./.claude/hardening/features/ into ./.claude/settings.json.
 #                  Requires python3.
 #   update-paths   Mirror every active rule from

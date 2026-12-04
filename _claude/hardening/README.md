@@ -33,7 +33,7 @@ implementation and the path-policy behavior.
 | `check-file-access.py` | The PreToolUse hook (Python). Reads JSON from stdin and decides allow / deny. |
 | `check-file-access.sh` | Thin Bash wrapper. Probes for Python on `PATH` (`python3`, `python`) and **fails closed** if none is found. |
 | `check-session-start.sh` | SessionStart hook. Pure bash; runs two independent checks at session start: (a) is `deny-workspace-paths.txt` still empty? (b) is the `security-guidance` plugin enabled in `settings.json` while `claude-security-guidance.md` is missing at the project root? Whichever check fails contributes a banner block; the blocks are combined into a single `hookSpecificOutput.additionalContext` payload that instructs Claude to display the banner(s) to the user on its first turn. Silent when both checks pass. Plain stdout from a SessionStart hook is captured as model context, not printed to the user, so the JSON-with-instruction pattern is what makes the banner actually visible. |
-| `features/` | Optional-feature snippets that `claude-sec configure` merges into `.claude/settings.json` (security-guidance plugin, Bash review prompt, MCP audit prompt). One snippet per `*.json` file; the `NN-` prefix controls the order they're presented to the user. The format and merge semantics are documented in [`features/README.md`](features/README.md). |
+| `features/` | Optional-feature snippets that `claude-sec configure` merges into `.claude/settings.json` (native workspace boundary, security-guidance plugin, Bash review prompt, MCP audit prompt). One snippet per `*.json` file; the `NN-` prefix controls the order they're presented to the user. The format and merge semantics are documented in [`features/README.md`](features/README.md). |
 | `allow-paths.txt` | Paths that should be allowed for **Read only** even when the default policy would deny them. Use for external paths (caches, scratch dirs) and for re-allowing reads of workspace subpaths that `deny-workspace-paths.txt` would otherwise block. Write-shaped tools never consult this list. |
 | `deny-workspace-paths.txt` | Paths inside the workspace that Claude Code may not access. For reads, an entry in `allow-paths.txt` can override this; writes remain denied. |
 
@@ -93,6 +93,11 @@ In short: allow specified paths first **for reads only**, then deny
 everything else outside the workspace, then deny everything inside
 `.claude/` (with one narrow exception for first-time setup), then
 deny configured paths inside the workspace.
+
+Recent Claude Code releases (2.1.336 tested) do not offer the
+`Grep` and `Glob` tools; searches run through `Bash`, which the
+sandbox covers. The matcher entries stay for releases and
+configurations that still have them.
 
 The hook sees only the directory a search starts in, not the files
 the search then opens. `Grep` on `secrets/` is denied when
@@ -191,6 +196,11 @@ secrets/public/           # workspace path: read allowed, writes still denied
 - A file entry matches only that exact file.
 - For reads, entries here take precedence over `deny-workspace-paths.txt`.
 - For writes, entries here have no effect; the deny still applies.
+- External entries do not work when the optional native workspace
+  boundary (`permissions.blockReadsOutsideWorkingDirectories`) is
+  enabled: Claude Code blocks the read before this hook runs its
+  allow step. Add the directory to
+  `permissions.additionalDirectories` instead.
 
 ## Adding denied workspace paths
 

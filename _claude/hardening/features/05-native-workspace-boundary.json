@@ -1,0 +1,11 @@
+{
+  "title": "Native workspace boundary (Claude Code built-in)",
+  "description": "Turns on Claude Code's own permissions.blockReadsOutsideWorkingDirectories and blockWritesOutsideWorkingDirectories, so Read, Write, Edit and NotebookEdit (and Grep, Glob and LSP where those tools exist) cannot reach paths outside the project. This works independently of the file-access hook, which stays active as a second layer. Recommended. Trade-off: external read-only entries in allow-paths.txt stop working, because Claude Code blocks those reads before the hook can allow them, and a Read(...) allow rule does not lift the block. To read such a path, add its directory to permissions.additionalDirectories (sandboxed Bash can then write there too).",
+  "minClaudeVersion": "2.1.314",
+  "patch": {
+    "permissions": {
+      "blockReadsOutsideWorkingDirectories": true,
+      "blockWritesOutsideWorkingDirectories": true
+    }
+  }
+}

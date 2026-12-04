@@ -64,7 +64,7 @@ cd ~/some-project && claude-sec .          # re-install the security floor and r
 | Subcommand | What it does |
 | --- | --- |
 | `claude-sec .` | Drops a minimal **security floor** into `./.claude` (sandbox, permissions, file-access hook, SessionStart nudge). Optional layers are **not** included here. |
-| `claude-sec configure` | Interactively walks each optional layer (security-guidance plugin, Bash review prompt, MCP audit prompt) read from `./.claude/hardening/features/` and merges the chosen ones into `./.claude/settings.json`. Idempotent — safe to re-run. Requires `python3`. |
+| `claude-sec configure` | Interactively walks each optional layer (native workspace boundary, security-guidance plugin, Bash review prompt, MCP audit prompt) read from `./.claude/hardening/features/` and merges the chosen ones into `./.claude/settings.json`. Idempotent — safe to re-run. Requires `python3`. |
 | `claude-sec update-paths` | Mirrors every active rule from `./.claude/hardening/deny-workspace-paths.txt` into `sandbox.filesystem.denyRead` and `sandbox.filesystem.denyWrite`, and as `Read(...)` / `Edit(...)` rules into `permissions.deny`, in `./.claude/settings.json`. Set-style merge: adds missing rules, never removes existing entries (so user-added external paths like `~/.ssh/` survive re-runs). Idempotent. Requires `python3`. |
 | `claude-sec update` | `git pull --ff-only` inside the cloned repo. |
 | `claude-sec self-install` | Symlinks the script into `$CLAUDE_SEC_BIN_DIR/claude-sec` so it works from any directory. **Does not clone or move the repo** — the symlink resolves back through to it. |
@@ -96,6 +96,10 @@ project-specific work that needs Claude's reasoning).
 Run this in a terminal at the project root. It walks each optional
 layer and asks y/n:
 
+- the native workspace boundary
+  (`permissions.blockReadsOutsideWorkingDirectories` /
+  `blockWritesOutsideWorkingDirectories`, Claude Code 2.1.314 or
+  newer; skipped on older releases)
 - the `security-guidance@claude-plugins-official` plugin
 - the Bash review prompt (`hooks.PreToolUse[Bash]`)
 - the MCP audit prompt (`hooks.PreToolUse[mcp__.*]`)
@@ -416,6 +420,33 @@ This section documents every parameter used in `.claude/settings.json`.
   [Step 3](#step-3--claude-sec-update-paths)). Claude Code applies
   `Read` deny rules to `Grep` and `Glob` too, and merges these rules
   into the sandbox configuration.
+
+### `permissions.blockReadsOutsideWorkingDirectories` / `permissions.blockWritesOutsideWorkingDirectories` (optional)
+
+- **Value:** `true` / `true`, added by `claude-sec configure`
+  (feature `05-native-workspace-boundary.json`). Not part of the
+  security floor.
+- **Controls:** Claude Code's built-in workspace boundary. The read
+  key denies `Read` (and `Grep`, `Glob`, `LSP` where those tools
+  exist) outside the project and its additional directories; the
+  write key does the same for `Write`, `Edit` and `NotebookEdit`.
+  Neither key covers shell commands, MCP tools or hook programs;
+  shell commands are covered by the sandbox.
+- **Why:** The same boundary as step 2 of the file-access hook,
+  enforced by Claude Code itself. The two do not replace each
+  other: the hook never returns an allow decision, so a call must
+  pass both. The hook keeps covering `.claude/`, the workspace deny
+  list and older Claude Code releases.
+- **Trade-off:** external read-only entries in `allow-paths.txt`
+  stop working. Claude Code blocks the read before the hook can
+  allow it, and a `Read(...)` allow rule does not lift the block
+  (tested with Claude Code 2.1.336). To read such a path, add its
+  directory to `permissions.additionalDirectories`; note that
+  sandboxed `Bash` can then also write there, while the hook still
+  keeps it read-only for the file tools.
+- **Status:** requires Claude Code 2.1.314 or newer (the read key
+  alone exists since 2.1.257). `claude-sec configure` skips the
+  feature on older releases.
 
 ### `enabledPlugins`
 

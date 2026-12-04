@@ -19,7 +19,8 @@ The hardening scope is:
   the `features/` directory that ships optional-feature snippets)
 - `_claude/hardening/features/*.json` (optional-feature snippets
   that `claude-sec configure` merges into `.claude/settings.json` —
-  security-guidance plugin, Bash review prompt, MCP audit prompt)
+  native workspace boundary, security-guidance plugin, Bash review
+  prompt, MCP audit prompt)
 - `_claude/hardening/features/README.md` (feature-file format +
   merge semantics)
 - `_claude/skills/claude-sec-fill-deny-paths/SKILL.md` (scans
