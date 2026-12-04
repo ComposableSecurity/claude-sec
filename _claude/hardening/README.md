@@ -31,7 +31,7 @@ implementation and the path-policy behavior.
 | File | Purpose |
 | --- | --- |
 | `check-file-access.py` | The PreToolUse hook (Python). Reads JSON from stdin and decides allow / deny. |
-| `check-file-access.sh` | Thin Bash wrapper. Probes for Python on `PATH` (`python3`, `python`) and **fails closed** if none is found. |
+| `check-file-access.sh` | Thin Bash wrapper. Looks for Python (`python3`, `python`) in absolute `PATH` entries outside the project, runs it in isolated mode (`-I`), and **fails closed** if none is found. |
 | `check-session-start.sh` | SessionStart hook. Pure bash; runs two independent checks at session start: (a) is `deny-workspace-paths.txt` still empty? (b) is the `security-guidance` plugin enabled in `settings.json` while `claude-security-guidance.md` is missing at the project root? Whichever check fails contributes a banner block; the blocks are combined into a single `hookSpecificOutput.additionalContext` payload that instructs Claude to display the banner(s) to the user on its first turn. Silent when both checks pass. Plain stdout from a SessionStart hook is captured as model context, not printed to the user, so the JSON-with-instruction pattern is what makes the banner actually visible. |
 | `features/` | Optional-feature snippets that `claude-sec configure` merges into `.claude/settings.json` (native workspace boundary, security-guidance plugin, Bash review prompt, MCP audit prompt). One snippet per `*.json` file; the `NN-` prefix controls the order they're presented to the user. The format and merge semantics are documented in [`features/README.md`](features/README.md). |
 | `allow-paths.txt` | Paths that should be allowed for **Read only** even when the default policy would deny them. Use for external paths (caches, scratch dirs) and for re-allowing reads of workspace subpaths that `deny-workspace-paths.txt` would otherwise block. Write-shaped tools never consult this list. |
@@ -268,9 +268,16 @@ for the 600-second default.
 
 ### Handling missing Python
 
-The `.sh` wrapper probes `PATH` for a Python interpreter
-(`python3`, then `python`; the `PYTHON` environment variable
-overrides). If none is found it **fails closed**: it emits a
+The `.sh` wrapper looks for a Python interpreter (`python3`, then
+`python`) in the `PATH` entries. It skips relative entries (such as
+`.`) and entries inside the project, so an interpreter planted in
+the repository is never run, and there is no environment variable
+that overrides the interpreter. Python is started in isolated mode
+(`-I`), which ignores `PYTHONPATH` and other `PYTHON*` variables,
+the user site directory, and the script's own directory on import
+(a `json.py` dropped next to the hook is not loaded).
+
+If no interpreter is found it **fails closed**: it emits a
 PreToolUse deny JSON and exits 0. A host that wired up this hook
 but has no Python cannot evaluate the policy via Python, so the
 safer default is to refuse the call rather than silently allow it.

@@ -139,7 +139,9 @@ existing deny rule.
   responsibilities are (a) locating a Python interpreter on `PATH`
   and execing `check-file-access.py`, and (b) **failing closed**
   (emitting a deny JSON) if no interpreter is found. Do not put
-  policy logic in this script.
+  policy logic in this script. The lookup must only use absolute
+  `PATH` entries outside the project, must not honor an environment
+  override for the interpreter, and must start Python with `-I`.
 - Handle missing or invalid input safely and fail closed. A missing
   or unreadable policy file is a deny, never an empty list (a file
   containing only comments / blank lines is the valid "no entries"
@@ -211,7 +213,11 @@ existing deny rule.
     idempotent: dict keys merge by name, hook arrays upsert by
     `matcher`, scalar arrays merge as a set. Do not change those
     semantics or duplicates and replacements will start happening
-    on re-runs.
+    on re-runs. It must read feature snippets and the floor from its
+    own checkout, never from the project, and must refuse a patch
+    that changes a floor value or reuses a floor hook matcher. Write
+    settings through a randomly named temp file, never a fixed
+    `settings.json.tmp`.
   - `claude-sec .` must never delete an existing `.claude/`. On an
     existing directory it upgrades in place: back up first, keep
     `deny-workspace-paths.txt`, `allow-paths.txt` and files the

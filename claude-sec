@@ -9,8 +9,8 @@
 #   configure      Interactively enable optional security features (the
 #                  native workspace boundary, the security-guidance
 #                  plugin, the Bash review prompt, the MCP audit
-#                  prompt) by merging snippets from
-#                  ./.claude/hardening/features/ into ./.claude/settings.json.
+#                  prompt) by merging snippets from this checkout's
+#                  _claude/hardening/features/ into ./.claude/settings.json.
 #                  Requires python3.
 #   update-paths   Mirror every active rule from
 #                  ./.claude/hardening/deny-workspace-paths.txt into
@@ -136,7 +136,7 @@ ${C_BOLD}SUBCOMMANDS${C_RESET}
     ${C_GREEN}.${C_RESET}              Copy this checkout's ${C_DIM}_claude/${C_RESET} into ${C_DIM}./.claude${C_RESET} in
                    the current working directory.
     ${C_GREEN}configure${C_RESET}      Interactively enable optional security features.
-                   Walks each feature in ${C_DIM}./.claude/hardening/features/${C_RESET},
+                   Walks each feature in this checkout's ${C_DIM}_claude/hardening/features/${C_RESET},
                    asks y/n, and merges the chosen snippets into
                    ${C_DIM}./.claude/settings.json${C_RESET}. Idempotent — safe to re-run.
     ${C_GREEN}update-paths${C_RESET}   Mirror every active rule from
@@ -336,6 +336,7 @@ fd, tmp = tempfile.mkstemp(dir=os.path.dirname(dest_path), prefix=".settings.", 
 with os.fdopen(fd, "w") as f:
     json.dump(result, f, indent=2)
     f.write("\n")
+os.chmod(tmp, os.stat(dest_path).st_mode & 0o777)
 os.replace(tmp, dest_path)
 PYEOF
 }
@@ -344,12 +345,18 @@ PYEOF
 #               merging snippets from features/ into .claude/settings.json
 cmd_configure() {
     local dest_settings="$PWD/$DEST_NAME/settings.json"
-    local features_dir="$PWD/$DEST_NAME/$FEATURES_REL"
+    # Feature snippets and the floor are read from this claude-sec
+    # checkout, never from the project: a repository must not be able
+    # to ship its own "features" that rewrite the settings.
+    local features_dir="$SCRIPT_DIR/$TEMPLATE_NAME/$FEATURES_REL"
+    local floor_settings="$SCRIPT_DIR/$TEMPLATE_NAME/settings.json"
 
     [ -f "$dest_settings" ] || \
         die "no $DEST_NAME/settings.json found in current directory — run 'claude-sec .' first"
     [ -d "$features_dir" ] || \
-        die "no $DEST_NAME/$FEATURES_REL/ directory — run 'claude-sec .' first to install the template"
+        die "no $TEMPLATE_NAME/$FEATURES_REL/ directory in $SCRIPT_DIR, is this script inside the claude-sec repo?"
+    [ -f "$floor_settings" ] || \
+        die "no $TEMPLATE_NAME/settings.json in $SCRIPT_DIR, is this script inside the claude-sec repo?"
     command -v python3 >/dev/null 2>&1 || \
         die "python3 is required for 'configure' but was not found on PATH"
 
@@ -396,7 +403,7 @@ cmd_configure() {
         fi
 
         if confirm "enable this feature?"; then
-            if ! _feature_apply "$feature_file" "$dest_settings"; then
+            if ! _feature_apply "$feature_file" "$dest_settings" "$floor_settings"; then
                 warn "failed to apply $title — restoring previous settings"
                 cp "$backup" "$dest_settings"
                 rm -f "$backup"
@@ -433,17 +440,42 @@ PYEOF
 # Helper: deep-merge the snippet's "patch" into the target settings file.
 # Idempotent: dict keys merge by name, hook arrays upsert by `matcher`,
 # scalar arrays merge as a set, scalars replace. Writes back in-place.
+# A patch may only add to the security floor ($3): it is refused if it
+# sets a value the floor defines to something else, or reuses the
+# matcher of a floor hook entry (which would replace that entry).
 _feature_apply() {
-    local snippet="$1" dest="$2"
-    python3 - "$snippet" "$dest" <<'PYEOF'
-import json, sys, os
+    local snippet="$1" dest="$2" floor="$3"
+    python3 - "$snippet" "$dest" "$floor" <<'PYEOF'
+import json, sys, os, tempfile
 
-snippet_path, dest_path = sys.argv[1], sys.argv[2]
+snippet_path, dest_path, floor_path = sys.argv[1], sys.argv[2], sys.argv[3]
 
 with open(snippet_path) as f:
     snippet = json.load(f)
 with open(dest_path) as f:
     settings = json.load(f)
+with open(floor_path) as f:
+    floor = json.load(f)
+
+def check(floor_node, patch_node, where):
+    if isinstance(floor_node, dict) and isinstance(patch_node, dict):
+        for k, v in patch_node.items():
+            if k in floor_node:
+                check(floor_node[k], v, f"{where}.{k}" if where else k)
+    elif isinstance(floor_node, list) and isinstance(patch_node, list):
+        floor_matchers = {e.get("matcher") for e in floor_node if isinstance(e, dict)}
+        for item in patch_node:
+            if isinstance(item, dict) and item.get("matcher") in floor_matchers:
+                sys.exit(f"error: patch replaces the floor entry {where}[matcher={item['matcher']}]")
+    elif isinstance(floor_node, (dict, list)) or isinstance(patch_node, (dict, list)):
+        sys.exit(f"error: patch changes the type of floor key {where}")
+    elif patch_node != floor_node:
+        sys.exit(f"error: patch changes floor key {where} from {floor_node!r} to {patch_node!r}")
+
+patch = snippet.get("patch", {})
+if not isinstance(patch, dict):
+    sys.exit("error: patch is not an object")
+check(floor, patch, "")
 
 def merge(target, patch):
     if isinstance(patch, dict) and isinstance(target, dict):
@@ -467,14 +499,16 @@ def merge(target, patch):
         return out
     return patch
 
-merge(settings, snippet.get("patch", {}))
+merge(settings, patch)
 
-# Write atomically: tmp + rename in the same dir as the destination so
-# we keep filesystem semantics (no cross-device rename).
-tmp = dest_path + ".tmp"
-with open(tmp, "w") as f:
+# Write atomically: a randomly named temp file in the same dir as the
+# destination, then rename (no cross-device rename, no predictable
+# temp path).
+fd, tmp = tempfile.mkstemp(dir=os.path.dirname(dest_path), prefix=".settings.", suffix=".tmp")
+with os.fdopen(fd, "w") as f:
     json.dump(settings, f, indent=2)
     f.write("\n")
+os.chmod(tmp, os.stat(dest_path).st_mode & 0o777)
 os.replace(tmp, dest_path)
 PYEOF
 }
@@ -533,7 +567,7 @@ EOF
 _update_paths_apply() {
     local deny_file="$1" dest="$2"
     python3 - "$deny_file" "$dest" <<'PYEOF'
-import json, os, sys
+import json, os, sys, tempfile
 
 deny_file, dest = sys.argv[1], sys.argv[2]
 
@@ -605,11 +639,12 @@ for rule in rules:
             perm_deny.append(perm)
             added_perm += 1
 
-# Atomic in-place write.
-tmp = dest + ".tmp"
-with open(tmp, "w", encoding="utf-8") as f:
+# Atomic in-place write through a randomly named temp file.
+fd, tmp = tempfile.mkstemp(dir=os.path.dirname(dest), prefix=".settings.", suffix=".tmp")
+with os.fdopen(fd, "w", encoding="utf-8") as f:
     json.dump(settings, f, indent=2)
     f.write("\n")
+os.chmod(tmp, os.stat(dest).st_mode & 0o777)
 os.replace(tmp, dest)
 
 print(f"{len(rules)} {added_read} {added_write} {added_perm}")

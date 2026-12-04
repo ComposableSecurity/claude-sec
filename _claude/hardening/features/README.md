@@ -8,6 +8,12 @@ This directory ships with the hardening template and ends up at
 (the leading `NN-` prefix controls the order they're presented to
 the user).
 
+`claude-sec configure` reads the snippets from its own checkout
+(`_claude/hardening/features/` next to the `claude-sec` script),
+not from the project. The copy in the project is for reference
+only, so a repository cannot ship its own snippets that rewrite the
+settings when someone runs `configure` in it.
+
 ## File format
 
 ```json
@@ -44,6 +50,21 @@ settings:
 
 This makes `claude-sec configure` idempotent: running it again with
 the same answers leaves `.claude/settings.json` unchanged.
+
+## Floor check
+
+A patch may only add to the security floor (`_claude/settings.json`
+in the same checkout). `claude-sec configure` refuses a snippet, and
+restores the previous settings, when its patch:
+
+- sets a key that the floor defines to a different value (for
+  example `sandbox.enabled: false`), or changes its type;
+- contains a hook entry with the same `matcher` as a floor hook
+  entry, which the upsert would otherwise replace (for example the
+  file-access hook).
+
+Keys the floor does not define, new list items and hook entries
+with new matchers are allowed.
 
 ## Adding a feature
 
