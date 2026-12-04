@@ -21,9 +21,10 @@ does four things:
      `deny-workspace-paths.txt`. One-shot; the moment it writes the
      first rule, the file-access hook seals `.claude/`.
    - **`claude-sec-generate-security-guidance`** — drafts a
-     project-tailored `claude-security-guidance.md` (loaded by the
-     security-guidance plugin) by reading the project's own docs and
-     running a stack / industry interview when needed.
+     project-tailored `claude-security-guidance.md` by reading the
+     project's own docs and running a stack / industry interview
+     when needed. You review the draft and install it for the
+     security-guidance plugin with `claude-sec guidance`.
 
    See [First-time setup](#first-time-setup) below for the
    recommended order.
@@ -89,6 +90,7 @@ with `.claude/`. Upgrading needs `python3`.
 | --- | --- |
 | `claude-sec .` | Drops a minimal **security floor** into `./.claude` (sandbox, permissions, file-access hook, SessionStart nudge). Optional layers are **not** included here. If `./.claude` already exists it is upgraded in place: backup first, policy files and extra settings kept (see above). |
 | `claude-sec configure` | Interactively walks each optional layer (native workspace boundary, security-guidance plugin, Bash review prompt, MCP audit prompt) read from this checkout's `_claude/hardening/features/` (not from the project) and merges the chosen ones into `./.claude/settings.json`. A snippet that would change a value of the security floor or replace a floor hook is refused. Idempotent — safe to re-run. Requires `python3`. |
+| `claude-sec guidance` | Shows the `claude-security-guidance.md` draft at the project root (written by the guidance skill) and, after you confirm it, installs it as `./.claude/claude-security-guidance.md`, where the security-guidance plugin reads it. If you do not confirm, the installed file stays as it was (an empty file if there was none). Either way both guidance files the plugin reads (`claude-security-guidance.md` and `claude-security-guidance.local.md` in `./.claude/`) exist and are added to `sandbox.filesystem.denyWrite`. See [Step 4](#step-4--claude-sec-generate-security-guidance-and-claude-sec-guidance-optional). Requires `python3`. |
 | `claude-sec update-paths` | Mirrors every active rule from `./.claude/hardening/deny-workspace-paths.txt` into `sandbox.filesystem.denyRead` and `sandbox.filesystem.denyWrite`, and as `Read(...)` / `Edit(...)` rules into `permissions.deny`, in `./.claude/settings.json`. Set-style merge: adds missing rules, never removes existing entries (so user-added external paths like `~/.ssh/` survive re-runs). Idempotent. Requires `python3`. |
 | `claude-sec update` | `git pull --ff-only` inside the cloned repo. |
 | `claude-sec self-install` | Symlinks the script into `$CLAUDE_SEC_BIN_DIR/claude-sec` so it works from any directory. **Does not clone or move the repo** — the symlink resolves back through to it. |
@@ -195,11 +197,30 @@ hand-edit `sandbox.filesystem.denyRead` / `denyWrite` or
 or `~/.aws/credentials`
 — those entries survive every subsequent `update-paths` run.
 
-### Step 4 — `/claude-sec-generate-security-guidance` (optional)
+### Step 4 — `/claude-sec-generate-security-guidance` and `claude-sec guidance` (optional)
 
 Only relevant if you enabled the `security-guidance` plugin in
-Step 1. Open Claude Code and run
-`/claude-sec-generate-security-guidance`. It will:
+Step 1. The plugin reads its project guidance from
+`.claude/claude-security-guidance.md` (and
+`.claude/claude-security-guidance.local.md`). That text is added
+to every review prompt, so it can also tell the reviewer what to
+ignore. For that reason the model only drafts it and a person
+installs it:
+
+- When `claude-sec configure` enables the plugin, it creates both
+  files empty and adds them to `sandbox.filesystem.denyWrite`. The
+  file-access hook already keeps Claude Code's file tools out of
+  `.claude/`, so neither the agent nor a sandboxed shell command
+  can create or change the guidance.
+- The skill writes a draft at the project root, where the plugin
+  does not read it.
+- `claude-sec guidance`, run by you in a terminal, shows the draft
+  and installs it only after you confirm. If you decline, the
+  installed file stays as it was (empty if new), the draft stays
+  for editing, and the SessionStart reminder stops.
+
+Open Claude Code and run `/claude-sec-generate-security-guidance`.
+It will:
 
 1. Refuse with a clear message if the plugin isn't enabled in
    `.claude/settings.json`, and tell you to run
@@ -217,10 +238,22 @@ Step 1. Open Claude Code and run
    model" (adversaries / goals / protected assets), "Trust
    boundaries", and a "Review checklist" pulled from a matching
    industry seed.
-5. Show you the draft and apply your edits before saving.
+5. Show you the draft and apply your edits before saving it at
+   the project root.
+6. Tell you to run `claude-sec guidance` in a terminal.
 
-The plugin loads the saved file as additional context for every
-model-backed review.
+Then run:
+
+```bash
+claude-sec guidance
+```
+
+It prints the draft (control characters are shown, not passed to
+the terminal) and, if something is already installed, the diff
+against it, and asks whether to install it. After you confirm,
+the plugin loads the file as additional context for every
+model-backed review. To change the guidance later, run the skill
+again for a new draft, then `claude-sec guidance`.
 
 ## Settings reference
 
@@ -497,19 +530,24 @@ This section documents every parameter used in `.claude/settings.json`.
   [ { "type": "command",
       "command": "bash \"${CLAUDE_PROJECT_DIR}/.claude/hardening/check-session-start.sh\"" } ]
   ```
-- **Controls:** Runs once at session start. Runs two independent
-  checks and emits banner(s) for whichever fail; silent when both
+- **Controls:** Runs once at session start. Runs independent
+  checks and emits banner(s) for whichever fail; silent when all
   pass:
   1. **Deny-list populated?** If
      `.claude/hardening/deny-workspace-paths.txt` has no active
      rules yet, asks Claude to greet the user and recommend
      `/claude-sec-fill-deny-paths`.
-  2. **Security-guidance file present (when the plugin is on)?**
+  2. **Security guidance installed (when the plugin is on)?**
      If the `security-guidance@claude-plugins-official` plugin is
-     enabled in `.claude/settings.json` but
-     `claude-security-guidance.md` does not exist at the project
-     root, asks Claude to recommend
-     `/claude-sec-generate-security-guidance`.
+     enabled in `.claude/settings.json`:
+     - and a `claude-security-guidance.md` draft is at the project
+       root, asks Claude to tell the user to review and install it
+       with `claude-sec guidance`;
+     - otherwise, if `.claude/claude-security-guidance.md` is
+       missing or empty and the user has not declined it in
+       `claude-sec guidance` (marker
+       `.claude/hardening/guidance-declined`), asks Claude to
+       recommend `/claude-sec-generate-security-guidance`.
 
   Both banners are concatenated into a single
   `additionalContext` payload when both checks fire, with the

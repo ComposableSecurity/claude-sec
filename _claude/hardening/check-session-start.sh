@@ -1,17 +1,21 @@
 #!/usr/bin/env bash
 # SessionStart hook: nudge the user when first-time setup is
-# incomplete. Runs two independent checks:
+# incomplete. Runs these checks:
 #
 #   1. Has the workspace deny list been populated?
 #      (deny-workspace-paths.txt must have at least one active rule)
 #
-#   2. Is the security-guidance plugin enabled, but the project-root
-#      claude-security-guidance.md file is missing?
+#   2. Is the security-guidance plugin enabled, and
+#      a) is a claude-security-guidance.md draft waiting at the
+#         project root to be reviewed and installed with
+#         `claude-sec guidance`? or
+#      b) is no guidance installed (.claude/claude-security-guidance.md
+#         missing or empty) and has the user not declined it?
 #
 # Each failed check contributes a banner block. The blocks are
 # concatenated into a single hookSpecificOutput.additionalContext
 # payload telling Claude to greet the user with the banner(s) on
-# its first turn. Silent (exit 0, no output) when both checks pass.
+# its first turn. Silent (exit 0, no output) when all checks pass.
 #
 # SessionStart-hook stdout is consumed by Claude Code as additional
 # context for the model rather than printed straight to the user's
@@ -24,10 +28,13 @@ SETTINGS_FILE="$DIR/../settings.json"
 SKILL_FILL_DENY="$DIR/../skills/claude-sec-fill-deny-paths/SKILL.md"
 SKILL_GEN_GUIDANCE="$DIR/../skills/claude-sec-generate-security-guidance/SKILL.md"
 
-# Project root = parent of .claude/, where claude-security-guidance.md
-# is expected (the plugin loads it from there).
+# The plugin loads .claude/claude-security-guidance.md. The skill
+# writes a draft at the project root (parent of .claude/), and
+# `claude-sec guidance` installs it after the user confirms it.
 PROJECT_ROOT="$(cd "$DIR/../.." 2>/dev/null && pwd || true)"
-GUIDANCE_FILE="${PROJECT_ROOT:-..}/claude-security-guidance.md"
+GUIDANCE_FILE="$DIR/../claude-security-guidance.md"
+GUIDANCE_DRAFT="${PROJECT_ROOT:-..}/claude-security-guidance.md"
+GUIDANCE_DECLINED="$DIR/guidance-declined"
 
 # ---------- check 1: deny list ----------
 # True if deny-workspace-paths.txt has no active (non-blank,
@@ -39,18 +46,28 @@ if [ -f "$DENY_PATHS_FILE" ] \
 fi
 
 # ---------- check 2: security-guidance plugin / guidance file ----------
-# True if the security-guidance plugin is enabled in settings.json
-# AND claude-security-guidance.md does not exist at the project root.
-guidance_missing=false
+plugin_enabled=false
 if [ -f "$SETTINGS_FILE" ] \
    && grep -qE '"security-guidance@claude-plugins-official"[[:space:]]*:[[:space:]]*true' \
-              "$SETTINGS_FILE" 2>/dev/null \
-   && [ ! -f "$GUIDANCE_FILE" ]; then
-    guidance_missing=true
+              "$SETTINGS_FILE" 2>/dev/null; then
+    plugin_enabled=true
+fi
+# 2a: a draft at the project root waits for `claude-sec guidance`.
+guidance_pending=false
+# 2b: nothing installed yet (missing or empty file), no draft, and
+#     the user has not declined the guidance.
+guidance_missing=false
+if [ "$plugin_enabled" = true ]; then
+    if [ -f "$GUIDANCE_DRAFT" ]; then
+        guidance_pending=true
+    elif [ ! -s "$GUIDANCE_FILE" ] && [ ! -e "$GUIDANCE_DECLINED" ]; then
+        guidance_missing=true
+    fi
 fi
 
-# If neither check fires, stay silent.
-if [ "$deny_paths_empty" = false ] && [ "$guidance_missing" = false ]; then
+# If no check fires, stay silent.
+if [ "$deny_paths_empty" = false ] && [ "$guidance_missing" = false ] \
+   && [ "$guidance_pending" = false ]; then
     exit 0
 fi
 
@@ -108,22 +125,41 @@ plugin loads as additional context.
 ================================================================'
 
 GUIDANCE_BANNER='================================================================
-  claude-sec — security guidance file missing
+  claude-sec — security guidance not installed
 ================================================================
 The security-guidance plugin is enabled in .claude/settings.json
-but no claude-security-guidance.md exists at the project root.
+but .claude/claude-security-guidance.md is missing or empty.
 Without it, the plugin'"'"'s reviews use only its built-in
-checklist — they have no project-specific context (threat model,
+checklist and have no project-specific context (threat model,
 adversaries, sensitive assets, trust boundaries).
 
-To generate a tailored file, run the skill:
+To draft a tailored file, run the skill:
 
     /claude-sec-generate-security-guidance
 
 The skill reads this project'"'"'s own docs (README, SECURITY.md,
 architecture/, dependency manifests) and, when context is thin,
 asks you about the industry and stack to produce a focused
-threat model and review checklist.
+threat model and review checklist. It saves a draft at the
+project root; you then review and install it from a terminal:
+
+    claude-sec guidance
+
+To keep the guidance empty and stop this reminder, run
+claude-sec guidance and answer the prompt.
+================================================================'
+
+DRAFT_BANNER='================================================================
+  claude-sec — security guidance draft waiting for review
+================================================================
+A claude-security-guidance.md draft is at the project root. The
+security-guidance plugin does not load it from there. Review it
+and install it into .claude/ from a terminal at the project root:
+
+    claude-sec guidance
+
+The command shows the draft, asks for confirmation and installs
+it. If you do not confirm, the installed guidance stays as it is.
 ================================================================'
 
 # ---------- handle missing skill files (diagnostic fallback) ----------
@@ -158,15 +194,18 @@ banners=""
 if [ "$deny_paths_empty" = true ]; then
     banners="$DENY_BANNER"
 fi
-if [ "$guidance_missing" = true ]; then
+for extra in guidance_missing:GUIDANCE_BANNER guidance_pending:DRAFT_BANNER; do
+    flag="${extra%%:*}"
+    text_var="${extra#*:}"
+    [ "${!flag}" = true ] || continue
     if [ -n "$banners" ]; then
         banners="$banners
 
-$GUIDANCE_BANNER"
+${!text_var}"
     else
-        banners="$GUIDANCE_BANNER"
+        banners="${!text_var}"
     fi
-fi
+done
 
 # ---------- assemble the instruction wrapper ----------
 
@@ -176,8 +215,13 @@ if [ "$deny_paths_empty" = true ] && [ "$guidance_missing" = true ]; then
     asks="ask the user whether they want to run /claude-sec-fill-deny-paths first (recommended), and remind them that /claude-sec-generate-security-guidance is available afterwards"
 elif [ "$deny_paths_empty" = true ]; then
     asks="ask the user whether they want to run /claude-sec-fill-deny-paths now"
-else
+elif [ "$guidance_missing" = true ]; then
     asks="ask the user whether they want to run /claude-sec-generate-security-guidance now"
+else
+    asks="do not offer a skill"
+fi
+if [ "$guidance_pending" = true ]; then
+    asks="$asks; also tell the user that the guidance draft must be reviewed and installed by running claude-sec guidance in a terminal at the project root (you cannot install it yourself)"
 fi
 
 emit_context "claude-sec status: this project's first-time setup is incomplete. As your very first response in this session, before doing anything else, display the following welcome banner(s) to the user VERBATIM, each inside its own fenced code block, exactly as written; do not paraphrase or summarize. After the banner(s), $asks.

@@ -34,7 +34,10 @@ The hardening scope is:
 - `CLAUDE.md` (this file)
 - `claude-security-guidance.md` (root **of the consumer project**,
   **only if** the `claude-sec-generate-security-guidance` skill
-  creates it; it does not live in this repo)
+  creates it; it does not live in this repo). This is a draft;
+  `claude-sec guidance` installs it as
+  `.claude/claude-security-guidance.md` after the user confirms it,
+  which is where the plugin reads it.
 
 When you edit anything under `_claude/` you are editing the
 distributable template. Path references inside template files
@@ -194,9 +197,19 @@ existing deny rule.
     `./.claude/hardening` entry shipped in the template. It stops
     sandboxed `Bash` from rewriting the hook scripts and policy
     files, which Claude Code does not protect on its own.
-  - Apart from that template default, `sandbox.filesystem.denyRead`
-    and `sandbox.filesystem.denyWrite` must only be written by
-    `claude-sec update-paths`. Its merge
+  - The security guidance the plugin reads
+    (`.claude/claude-security-guidance.md` and
+    `.claude/claude-security-guidance.local.md`) is installed only
+    by `claude-sec guidance`, after the user confirms the draft in a
+    terminal. Do not add a file-access hook exception for these
+    files and do not let the skill (or any agent tool) write them.
+    When the plugin is enabled, both files must exist (empty if
+    nothing was accepted) and be listed in
+    `sandbox.filesystem.denyWrite`; `claude-sec configure` and
+    `claude-sec guidance` add those two entries.
+  - Apart from those entries and the template default,
+    `sandbox.filesystem.denyRead` and `sandbox.filesystem.denyWrite`
+    must only be written by `claude-sec update-paths`. Its merge
     is set-style: every active rule from
     `deny-workspace-paths.txt` is added to both arrays if it
     isn't already there, and **no existing entry is ever

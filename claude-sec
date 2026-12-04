@@ -18,6 +18,9 @@
 #                  Read(...) / Edit(...) rules into permissions.deny, in
 #                  ./.claude/settings.json. Set-style merge: never removes
 #                  entries already in those lists. Idempotent. Requires python3.
+#   guidance       Review the claude-security-guidance.md draft at the
+#                  project root and install it into ./.claude/ (or keep
+#                  an empty, locked file if it is not accepted).
 #   update         git pull --ff-only inside this checkout.
 #   self-install   Symlink this script into $CLAUDE_SEC_BIN_DIR so it's
 #                  available as `claude-sec` on $PATH. The script
@@ -39,6 +42,13 @@ FEATURES_REL="hardening/features"   # path of features/ relative to DEST_NAME (o
 # Oldest Claude Code release that supports every key in the security
 # floor (hook "onFailure": "block" needs 2.1.295).
 FLOOR_MIN_CLAUDE_VERSION="2.1.295"
+# Files the security-guidance plugin loads from the project's .claude/.
+GUIDANCE_NAME="claude-security-guidance.md"
+GUIDANCE_LOCAL_NAME="claude-security-guidance.local.md"
+GUIDANCE_PLUGIN="security-guidance@claude-plugins-official"
+# Marker written when the user declines the guidance, so the
+# SessionStart reminder stops.
+GUIDANCE_DECLINED_REL="hardening/guidance-declined"
 
 # ---------- colors ----------
 #
@@ -145,6 +155,10 @@ ${C_BOLD}SUBCOMMANDS${C_RESET}
                    Read/Edit rules into ${C_DIM}permissions.deny${C_RESET}, in
                    ${C_DIM}./.claude/settings.json${C_RESET}. Set-style merge, never
                    removes existing entries. Idempotent.
+    ${C_GREEN}guidance${C_RESET}       Show the ${C_DIM}claude-security-guidance.md${C_RESET} draft written by
+                   the guidance skill and, after you confirm it, install it
+                   into ${C_DIM}./.claude/${C_RESET}. Without a confirmed draft an empty,
+                   write-protected file is kept there instead.
     ${C_GREEN}update${C_RESET}         ${C_DIM}git pull --ff-only${C_RESET} inside this checkout.
     ${C_GREEN}self-install${C_RESET}   Symlink this script into ${C_DIM}BIN_DIR${C_RESET} so 'claude-sec'
                    works from any directory. Does ${C_BOLD}not${C_RESET} clone or move
@@ -419,6 +433,138 @@ cmd_configure() {
 
     rm -f "$backup"
     ok "configuration complete ($enabled_count enabled)"
+
+    if _plugin_enabled "$dest_settings"; then
+        _guidance_lock "$PWD/$DEST_NAME"
+    fi
+}
+
+# Helper: succeed if the security-guidance plugin is enabled in $1.
+_plugin_enabled() {
+    python3 - "$1" "$GUIDANCE_PLUGIN" <<'PYEOF'
+import json, sys
+try:
+    with open(sys.argv[1]) as f:
+        s = json.load(f)
+except Exception:
+    sys.exit(1)
+plugins = s.get("enabledPlugins")
+sys.exit(0 if isinstance(plugins, dict) and plugins.get(sys.argv[2]) is True else 1)
+PYEOF
+}
+
+# Helper: make sure both guidance files the plugin reads exist in the
+# .claude/ directory $1 (an empty file if there is none yet) and are
+# listed in sandbox.filesystem.denyWrite. The file tools are already
+# kept out of .claude/ by the file-access hook; the denyWrite entries
+# stop sandboxed shell commands from creating or editing them. On
+# Linux a denyWrite entry only works for a path that exists, which is
+# why an empty file is kept rather than no file.
+_guidance_lock() {
+    local claude_dir="$1" name
+    for name in "$GUIDANCE_NAME" "$GUIDANCE_LOCAL_NAME"; do
+        if [ -L "$claude_dir/$name" ]; then
+            die "$claude_dir/$name is a symlink; remove it and run again"
+        fi
+        if [ ! -e "$claude_dir/$name" ]; then
+            : > "$claude_dir/$name"
+            chmod 644 "$claude_dir/$name"
+        fi
+    done
+    python3 - "$claude_dir/settings.json" "./$DEST_NAME/$GUIDANCE_NAME" "./$DEST_NAME/$GUIDANCE_LOCAL_NAME" <<'PYEOF' \
+        || die "could not add the guidance files to sandbox.filesystem.denyWrite"
+import json, os, sys, tempfile
+dest, entries = sys.argv[1], sys.argv[2:]
+with open(dest, encoding="utf-8") as f:
+    settings = json.load(f)
+fs = settings.setdefault("sandbox", {}).setdefault("filesystem", {})
+deny_write = fs.setdefault("denyWrite", [])
+if not isinstance(deny_write, list):
+    sys.exit("error: sandbox.filesystem.denyWrite is not an array")
+changed = False
+for e in entries:
+    if e not in deny_write:
+        deny_write.append(e)
+        changed = True
+if changed:
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(dest), prefix=".settings.", suffix=".tmp")
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump(settings, f, indent=2)
+        f.write("\n")
+    os.chmod(tmp, os.stat(dest).st_mode & 0o777)
+    os.replace(tmp, dest)
+PYEOF
+    note "guidance files in $DEST_NAME/ are write-protected (deploy changes with 'claude-sec guidance')"
+}
+
+# `guidance` — review the guidance draft and install it, or keep an
+#              empty locked file. Only this command (run by a person,
+#              outside Claude Code) puts guidance into .claude/.
+cmd_guidance() {
+    local claude_dir="$PWD/$DEST_NAME"
+    local draft="$PWD/$GUIDANCE_NAME"
+    local installed="$claude_dir/$GUIDANCE_NAME"
+    local declined="$claude_dir/$GUIDANCE_DECLINED_REL"
+
+    [ -f "$claude_dir/settings.json" ] || \
+        die "no $DEST_NAME/settings.json found in current directory, run 'claude-sec .' first"
+    command -v python3 >/dev/null 2>&1 || \
+        die "python3 is required for 'guidance' but was not found on PATH"
+    if ! _plugin_enabled "$claude_dir/settings.json"; then
+        warn "the $GUIDANCE_PLUGIN plugin is not enabled; the guidance file has no effect until it is"
+    fi
+
+    if [ -L "$draft" ]; then
+        die "$draft is a symlink; refusing to read it"
+    fi
+
+    if [ -f "$draft" ]; then
+        step "draft guidance at $draft:"
+        printf '%s\n' "----------------------------------------------------------------"
+        # cat -v shows control characters instead of passing escape
+        # sequences from the draft to the terminal.
+        cat -v "$draft"
+        printf '%s\n' "----------------------------------------------------------------"
+        if [ -s "$installed" ]; then
+            step "changes compared with the installed guidance:"
+            diff -u "$installed" "$draft" | cat -v || true
+        fi
+        printf '\n'
+        note "this text is added to every security-guidance review prompt;"
+        note "check that it does not tell the reviewer to skip real issues"
+        if confirm "install this guidance into $DEST_NAME/$GUIDANCE_NAME?"; then
+            local tmp
+            tmp="$(mktemp "$claude_dir/.guidance.XXXXXX")"
+            cp "$draft" "$tmp"
+            chmod 644 "$tmp"
+            mv "$tmp" "$installed"
+            rm -f "$draft" "$declined"
+            ok "installed $DEST_NAME/$GUIDANCE_NAME and removed the draft"
+        else
+            if [ ! -e "$installed" ]; then
+                : > "$installed"
+            fi
+            mkdir -p "$(dirname "$declined")"
+            : > "$declined"
+            warn "not installed; $DEST_NAME/$GUIDANCE_NAME is left as it was (empty if new)"
+            note "the draft stays at $draft; edit it and run 'claude-sec guidance' again"
+        fi
+    else
+        if [ -s "$installed" ]; then
+            ok "guidance is installed ($DEST_NAME/$GUIDANCE_NAME); no new draft at $draft"
+            note "to change it, run the /claude-sec-generate-security-guidance skill, then this command"
+        else
+            note "no draft at $draft; run the /claude-sec-generate-security-guidance skill"
+            note "in Claude Code to write one, then run this command again"
+            if ! confirm_yes "keep an empty, write-protected guidance file for now?"; then
+                die "aborted by user"
+            fi
+            mkdir -p "$(dirname "$declined")"
+            : > "$declined"
+        fi
+    fi
+
+    _guidance_lock "$claude_dir"
 }
 
 # Helper: read $2 from the snippet's top-level metadata.
@@ -702,6 +848,7 @@ main() {
         .|dot)            cmd_dot "$@" ;;
         configure)        cmd_configure "$@" ;;
         update-paths)     cmd_update_paths "$@" ;;
+        guidance)         cmd_guidance "$@" ;;
         update)           cmd_update "$@" ;;
         self-install)     cmd_self_install "$@" ;;
         help|-h|--help)   usage ;;

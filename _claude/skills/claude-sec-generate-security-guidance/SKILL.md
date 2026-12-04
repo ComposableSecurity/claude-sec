@@ -1,14 +1,18 @@
 ---
 name: claude-sec-generate-security-guidance
-description: Generates a `claude-security-guidance.md` file at the project root. The Anthropic `security-guidance` plugin loads it as additional context during its model-backed code reviews. The skill first checks whether the plugin is enabled in `.claude/settings.json`; if not, it tells the user to run `claude-sec configure`, enable the plugin, and then rerun this skill. When the plugin is enabled, the skill reads the project's own docs (README, SECURITY.md, dependency manifests, architecture docs, optionally a website / docs URL), runs an industry / stack interview when the repo lacks enough context, drafts the file with concrete threat-model and review-checklist sections tailored to the project, and saves it after the user reviews and approves. Trigger phrases include "generate security guidance", "write claude-security-guidance", "create the security guidance file", or any question about giving the security-guidance plugin a project-specific threat model.
+description: Drafts a `claude-security-guidance.md` file at the project root. After the user reviews it and installs it with `claude-sec guidance` (which copies it to `.claude/claude-security-guidance.md`), the Anthropic `security-guidance` plugin loads it as additional context during its model-backed code reviews. The skill first checks whether the plugin is enabled in `.claude/settings.json`; if not, it tells the user to run `claude-sec configure`, enable the plugin, and then rerun this skill. When the plugin is enabled, the skill reads the project's own docs (README, SECURITY.md, dependency manifests, architecture docs, optionally a website / docs URL), runs an industry / stack interview when the repo lacks enough context, drafts the file with concrete threat-model and review-checklist sections tailored to the project, saves the draft after the user reviews and approves, and tells the user to install it with `claude-sec guidance`. Trigger phrases include "generate security guidance", "write claude-security-guidance", "create the security guidance file", or any question about giving the security-guidance plugin a project-specific threat model.
 ---
 
 # claude-sec — generate `claude-security-guidance.md`
 
-This skill creates `claude-security-guidance.md` at the project
-root. The Anthropic `security-guidance` plugin loads the file as
-additional context during its model-backed code reviews,
-alongside its built-in vulnerability checklist.
+This skill drafts `claude-security-guidance.md` at the project
+root. The Anthropic `security-guidance` plugin does not read the
+file there: it loads `.claude/claude-security-guidance.md`, which
+only the `claude-sec guidance` command writes, after the user has
+read the draft in a terminal and confirmed it. Once installed, the
+plugin uses the file as additional context during its
+model-backed code reviews, alongside its built-in vulnerability
+checklist.
 
 ## Step 0 — Precondition check
 
@@ -260,12 +264,26 @@ Apply their edits and save the final version to
 `claude-security-guidance.md` at the project root. **Do not
 save until the user has reviewed and approved.**
 
+Then tell the user, verbatim:
+
+> "The draft is saved at `claude-security-guidance.md` in the
+> project root. The `security-guidance` plugin does not load it
+> from there. To review it and install it into `.claude/`, run:
+>
+>     claude-sec guidance
+>
+> in a terminal at this project's root. The command shows the
+> draft and installs it only after you confirm."
+
 ## Guardrails
 
 - Never save `claude-security-guidance.md` before the user has
   reviewed and approved the draft.
 - Never write to any file under `.claude/`. This skill operates
   only on the project root (`claude-security-guidance.md`).
+- Never copy, move or install the draft into `.claude/` yourself,
+  with any tool (including `Bash`). Installing is done only by the
+  user running `claude-sec guidance`.
 - Never fabricate threat-model entries that aren't backed by
   something you read or that the user told you. If you must
   include a placeholder, mark it clearly (e.g.
