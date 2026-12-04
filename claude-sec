@@ -536,7 +536,8 @@ for cur, dirs, files in os.walk(root):
 
 for rel in found:
     # One entry per line; skip names that would break the file format.
-    if "\n" in rel or "\r" in rel or rel.startswith("#") or rel != rel.strip():
+    if ("\n" in rel or "\r" in rel or rel.startswith("#") or rel != rel.strip()
+            or set("*?[]{}!\\") & set(rel)):
         print(f"warning: skipped a name that cannot be listed: {rel!r}", file=sys.stderr)
         continue
     print(rel)
@@ -813,7 +814,7 @@ cmd_update_paths() {
     step "mirroring active rules from $deny_paths_file into $dest_settings"
 
     local stats=""
-    if ! stats="$(_update_paths_apply "$deny_paths_file" "$dest_settings")"; then
+    if ! stats="$(_update_paths_apply "$deny_paths_file" "$dest_settings" "$PWD")"; then
         warn "failed to update settings — restoring from snapshot"
         cp "$backup" "$dest_settings"
         rm -f "$backup"
@@ -842,20 +843,88 @@ EOF
 # settings file. Writes the updated settings atomically. Prints three
 # space-separated counts on stdout: total_rules added_read added_write.
 _update_paths_apply() {
-    local deny_file="$1" dest="$2"
-    python3 - "$deny_file" "$dest" <<'PYEOF'
+    local deny_file="$1" dest="$2" root="$3"
+    python3 - "$deny_file" "$dest" "$root" <<'PYEOF'
 import json, os, sys, tempfile
 
-deny_file, dest = sys.argv[1], sys.argv[2]
+deny_file, dest, root = sys.argv[1], sys.argv[2], os.path.realpath(sys.argv[3])
+
+# The deny list feeds three mechanisms that read paths differently:
+# the file-access hook (literal paths), sandbox.filesystem (platform
+# glob support) and permissions.deny (gitignore-style globs). Only
+# entries that mean the same thing to all three are accepted.
+GLOB_CHARS = set("*?[]{}!\\")
+
+def normalize(entry):
+    """Return (normalized entry, error)."""
+    is_dir = entry.endswith("/")
+    if GLOB_CHARS & set(entry):
+        return None, "contains wildcard or escape characters (* ? [ ] { } ! \\); list concrete paths, name patterns belong in permissions.deny"
+    if entry.startswith("~") and not entry.startswith("~/"):
+        return None, "only ~/ is supported for home paths"
+    if ".." in entry.split("/"):
+        if entry.startswith("/") or entry.startswith("~/"):
+            return None, "contains '..'; write the path without it"
+        rel = os.path.normpath(entry)
+        if rel == ".." or rel.startswith("../"):
+            return None, "points outside the project; use an absolute or ~/ path"
+    if entry.startswith("~/"):
+        norm = "~/" + os.path.normpath(entry[2:])
+        if norm == "~/.":
+            return None, "is the whole home directory"
+    elif entry.startswith("/"):
+        norm = os.path.normpath(entry)
+        if norm == "/":
+            return None, "is the filesystem root"
+    else:
+        norm = os.path.normpath(entry)
+        if norm == ".":
+            return None, "is the whole project"
+    if is_dir:
+        norm += "/"
+    return norm, None
+
+def real_target(norm):
+    """If norm goes through a symlink, the real path in the same style
+    (relative inside the project, absolute outside), else None."""
+    slash = "/" if norm.endswith("/") else ""
+    p = os.path.expanduser(norm.rstrip("/"))
+    if not os.path.isabs(p):
+        p = os.path.join(root, p)
+    p = os.path.normpath(p)
+    real = os.path.realpath(p)
+    if real == p:
+        return None
+    if real == root:
+        return None
+    if real.startswith(root + os.sep):
+        return os.path.relpath(real, root) + slash
+    return real + slash
 
 # Read active rules from deny-workspace-paths.txt.
 rules = []
+errors = []
 with open(deny_file, encoding="utf-8") as f:
-    for raw in f:
+    for lineno, raw in enumerate(f, 1):
         line = raw.strip()
         if not line or line.startswith("#"):
             continue
-        rules.append(line)
+        norm, err = normalize(line)
+        if err:
+            errors.append(f"line {lineno}: '{line}' {err}")
+            continue
+        if norm not in rules:
+            rules.append(norm)
+        real = real_target(norm)
+        if real and real not in rules:
+            rules.append(real)
+
+if errors:
+    print("error: deny-workspace-paths.txt has entries that cannot be mirrored:", file=sys.stderr)
+    for e in errors:
+        print(f"  {e}", file=sys.stderr)
+    print("fix them and run update-paths again; settings.json was not changed", file=sys.stderr)
+    sys.exit(1)
 
 with open(dest, encoding="utf-8") as f:
     settings = json.load(f)

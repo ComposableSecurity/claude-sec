@@ -86,6 +86,12 @@ Rules:
 - Preserve the existing header comments at the top of the file
   (the usage notes). Append the rules below them.
 - Forward slashes only; no leading slash.
+- Concrete paths only, one line per file or directory you found.
+  No wildcards or escapes (`*`, `?`, `[`, `]`, `{`, `}`, `!`,
+  `\`) and no `..`: the hook compares paths literally, and
+  `claude-sec update-paths` refuses such entries. Name patterns
+  such as `*.pem` are already covered by `permissions.deny` in the
+  settings floor.
 
 As soon as this write completes:
 - The file-access hook locks `deny-workspace-paths.txt` (you
@@ -171,7 +177,7 @@ unrelated work in this turn.
 - Path-list lines use forward slashes, no leading slash, and
   preserve the file's header comments.
 - If the project genuinely has no sensitive files, propose a
-  minimal default (e.g. `.env`, `.env.*`, `secrets/`) and ask
+  minimal default (e.g. `.env`, `.env.local`, `secrets/`) and ask
   the user to confirm it — do not skip Step 3 just because the
   scan came up empty. Writing at least one rule is what closes
   the window and seals `.claude/`.

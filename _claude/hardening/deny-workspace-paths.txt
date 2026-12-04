@@ -4,7 +4,9 @@
 #   - One path per line.
 #   - Blank lines and lines starting with '#' are ignored.
 #   - Relative paths are resolved against the workspace root.
-#   - Absolute paths and '~' are also supported.
+#   - Absolute paths and '~/' are also supported.
+#   - Concrete paths only: no wildcards (* ? [ ] { } !), no '\', and
+#     no '..' that leaves the project (update-paths refuses them).
 #   - A file entry blocks only that exact file.
 #   - A directory entry blocks the directory and every descendant.
 #

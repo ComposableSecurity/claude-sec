@@ -97,7 +97,7 @@ with `.claude/`. Upgrading needs `python3`.
 | `claude-sec configure` | Interactively walks each optional layer (native workspace boundary, security-guidance plugin, Bash review prompt, MCP audit prompt) read from this checkout's `_claude/hardening/features/` (not from the project) and merges the chosen ones into `./.claude/settings.json`. A snippet that would change a value of the security floor or replace a floor hook is refused. Idempotent — safe to re-run. Requires `python3`. |
 | `claude-sec guidance` | Shows the `claude-security-guidance.md` draft at the project root (written by the guidance skill) and, after you confirm it, installs it as `./.claude/claude-security-guidance.md`, where the security-guidance plugin reads it. If you do not confirm, the installed file stays as it was (an empty file if there was none). Either way both guidance files the plugin reads (`claude-security-guidance.md` and `claude-security-guidance.local.md` in `./.claude/`) exist and are added to `sandbox.filesystem.denyWrite`. See [Step 4](#step-4--claude-sec-generate-security-guidance-and-claude-sec-guidance-optional). Requires `python3`. |
 | `claude-sec scan` | Deterministic scan of the project for credential-shaped files and directories (`.env` and `.env.*` except templates such as `.env.example`, `*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.jks`, `*.keystore`, `*.kdbx`, SSH private keys, `.netrc`, `.npmrc`, `.pypirc`, `.htpasswd`, `.git-credentials`, `*.tfstate`, `credentials*.json`, `service-account*.json`, `*.ovpn`, and `secrets/`, `.secrets/`, `private_keys/` directories). Skips `.git`, `.claude`, `node_modules` and virtualenvs. Lists only paths the deny list does not cover yet, appends them to `./.claude/hardening/deny-workspace-paths.txt` after you confirm, then runs `update-paths`. Re-run it when new secret files appear. Requires `python3`. |
-| `claude-sec update-paths` | Mirrors every active rule from `./.claude/hardening/deny-workspace-paths.txt` into `sandbox.filesystem.denyRead` and `sandbox.filesystem.denyWrite`, and as `Read(...)` / `Edit(...)` rules into `permissions.deny`, in `./.claude/settings.json`. Set-style merge: adds missing rules, never removes existing entries (so user-added external paths like `~/.ssh/` survive re-runs). Idempotent. Requires `python3`. |
+| `claude-sec update-paths` | Checks every active rule (no wildcards, no `..` leaving the project; it stops without changes otherwise), then mirrors every active rule from `./.claude/hardening/deny-workspace-paths.txt` (normalized, plus the real path of entries that go through a symlink) into `sandbox.filesystem.denyRead` and `sandbox.filesystem.denyWrite`, and as `Read(...)` / `Edit(...)` rules into `permissions.deny`, in `./.claude/settings.json`. Set-style merge: adds missing rules, never removes existing entries (so user-added external paths like `~/.ssh/` survive re-runs). Idempotent. Requires `python3`. |
 | `claude-sec update` | `git pull --ff-only` inside the cloned repo. |
 | `claude-sec self-install` | Symlinks the script into `$CLAUDE_SEC_BIN_DIR/claude-sec` so it works from any directory. **Does not clone or move the repo** — the symlink resolves back through to it. |
 
@@ -171,7 +171,9 @@ Open Claude Code in the project and run the
    credential-shaped, …) and present a candidate list.
 3. Ask you to keep / remove / add entries.
 4. Write the confirmed list to
-   `.claude/hardening/deny-workspace-paths.txt` in a single edit.
+   `.claude/hardening/deny-workspace-paths.txt` in a single edit,
+   as concrete paths (no wildcards, no `..`; see
+   [Step 3](#step-3--claude-sec-update-paths)).
 5. Tell you to run `claude-sec update-paths` to mirror those
    paths into `sandbox.filesystem.denyRead`/`denyWrite` and to
    add **external** sensitive paths (`~/.ssh/`,
@@ -208,6 +210,26 @@ prevent (it only sees the directory a search starts in). Paths are
 translated to permission-rule syntax: a relative entry such as
 `secrets/` becomes `/secrets` (relative to the project root), an
 absolute `/opt/x` becomes `//opt/x`, and `~/x` stays as is.
+
+Entries are checked first, because the same line is read by three
+mechanisms that understand paths differently (the hook compares
+literal paths, the sandbox has platform-dependent glob support,
+permission rules use gitignore-style globs). `update-paths` stops
+without changing `settings.json`, and lists the offending lines,
+if an entry:
+
+- contains wildcard or escape characters (`* ? [ ] { } ! \`); name
+  patterns belong in `permissions.deny`, where the floor already
+  covers common secret names;
+- uses `..` to leave the project, or contains `..` in an absolute
+  or `~/` path;
+- is `.`, `/` or `~/`, or a `~user/` path.
+
+Accepted entries are written in normalized form (`./a/./b/` becomes
+`a/b/`). If an entry goes through a symlink, its real path is added
+as well (relative inside the project, absolute outside), because
+the hook resolves symlinks but the sandbox and permission rules
+match the path as written.
 
 The merge is **set-style** — it only adds rules that aren't
 already present and never removes anything. That means it's

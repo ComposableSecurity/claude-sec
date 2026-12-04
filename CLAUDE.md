@@ -235,7 +235,12 @@ more than one hard link.
     preserved across re-runs). The same run adds `Read(...)` /
     `Edit(...)` rules for each entry to `permissions.deny`, with the
     same set-style, never-remove merge; `WebFetch` and `WebSearch`
-    stay in that list. Idempotent — running twice with
+    stay in that list. Before writing anything it must refuse
+    entries that do not mean the same thing to the hook, the
+    sandbox and permission rules (wildcard or escape characters,
+    `..` leaving the project, `.`, `/`, `~/`, `~user/`), write the
+    normalized form, and also add the real path of an entry that
+    goes through a symlink. Idempotent — running twice with
     the same input must leave the file byte-identical. Skills may
     read these keys but must not write to them.
   - `claude-sec configure` is the **only** sanctioned writer of

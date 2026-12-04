@@ -218,6 +218,34 @@ private/
 - Relative paths are resolved against the workspace root.
 - A directory entry blocks the directory and every descendant.
 - A file entry blocks only that exact file.
+- Concrete paths only. The hook compares paths literally, so a
+  wildcard entry such as `*.pem` matches only a file with that
+  literal name. `claude-sec update-paths` refuses entries with
+  wildcard or escape characters (`* ? [ ] { } ! \`), entries that
+  use `..` to leave the project, and `.`, `/`, `~/` or `~user/`
+  entries. Name patterns belong in `permissions.deny`.
+
+### How one entry is enforced
+
+The deny list is the single source. The hook reads it on every
+call; `claude-sec update-paths` copies it into the two other
+mechanisms (one way, only when it is run):
+
+| Entry | Hook (file tools) | `sandbox.filesystem.denyRead` / `denyWrite` (Bash) | `permissions.deny` (file tools) |
+| --- | --- | --- | --- |
+| `secrets/` | `<project>/secrets` and below | `secrets/` (relative to the project root) | `Read(/secrets)`, `Read(/secrets/**)`, `Edit(...)` likewise |
+| `/opt/x` | `/opt/x` and below (also outside the project anyway) | `/opt/x` | `Read(//opt/x)`, ... |
+| `~/x` | `$HOME/x` and below | `~/x` | `Read(~/x)`, ... |
+| `link/` where `link` is a symlink to `real/` | resolves to `real/` | `link/` and `real/` | rules for both |
+
+Differences that remain:
+
+- Case and Unicode form: the hook ignores both on the deny side.
+  How the sandbox matches on a case-insensitive macOS volume is
+  `requires verification`.
+- Hard links: only the hook checks them.
+- Timing: a hook change is live at once; the sandbox and
+  `permissions.deny` follow only after `update-paths`.
 
 ## Path normalization and matching
 
