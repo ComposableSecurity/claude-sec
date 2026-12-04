@@ -405,7 +405,7 @@ This section documents every parameter used in `.claude/settings.json`.
 - **Hook:**
   ```json
   [ { "type": "command",
-      "command": "bash .claude/hardening/check-session-start.sh" } ]
+      "command": "bash \"${CLAUDE_PROJECT_DIR}/.claude/hardening/check-session-start.sh\"" } ]
   ```
 - **Controls:** Runs once at session start. Runs two independent
   checks and emits banner(s) for whichever fail; silent when both
@@ -433,13 +433,16 @@ This section documents every parameter used in `.claude/settings.json`.
 - **Hook:**
   ```json
   [ { "type": "command",
-      "command": "bash .claude/hardening/check-file-access.sh || exit 2" } ]
+      "command": "bash \"${CLAUDE_PROJECT_DIR}/.claude/hardening/check-file-access.sh\" || exit 2" } ]
   ```
 - **Controls:** Intercepts every built-in file-tool call and
   decides allow or deny against the policy: the workspace deny
   list (`deny-workspace-paths.txt`), the read-only allow list
   (`allow-paths.txt`), and an implicit deny on `.claude/` once
-  setup is sealed. See
+  setup is sealed. The workspace root is the project root (the
+  parent of `.claude/`), not the session's current directory. The
+  command uses `${CLAUDE_PROJECT_DIR}` so the hook is found no matter
+  which directory the session has moved to. See
   [`_claude/hardening/README.md`](_claude/hardening/README.md) for
   the full policy semantics.
 

@@ -42,7 +42,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash .claude/hardening/check-session-start.sh"
+            "command": "bash \"${CLAUDE_PROJECT_DIR}/.claude/hardening/check-session-start.sh\""
           }
         ]
       }
@@ -53,7 +53,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash .claude/hardening/check-file-access.sh || exit 2"
+            "command": "bash \"${CLAUDE_PROJECT_DIR}/.claude/hardening/check-file-access.sh\" || exit 2"
           }
         ]
       }

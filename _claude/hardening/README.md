@@ -44,8 +44,12 @@ script evaluates the target path (`tool_input.file_path`, or
 
 1. **Allow** if the tool is `Read` **and** the target matches an
    entry in `allow-paths.txt`.
-2. **Deny** if the target is outside the workspace root
-   (the `cwd` field of the PreToolUse event).
+2. **Deny** if the target is outside the workspace root. The
+   workspace root is the project root, i.e. the parent of the
+   `.claude/` directory this hook is installed in. It stays the same
+   for the whole session and does not follow the `cwd` field of the
+   PreToolUse event, which changes after `cd` or a worktree switch. Relative entries in both policy files are
+   resolved against the same fixed root.
 3. **Deny** if the target is **anywhere inside `.claude/`**
    (implicit protection of the hardening config).
    *Exceptions:*
@@ -200,9 +204,15 @@ hook command:
 ```json
 "hooks": [
   { "type": "command",
-    "command": "bash .claude/hardening/check-file-access.sh || exit 2" }
+    "command": "bash \"${CLAUDE_PROJECT_DIR}/.claude/hardening/check-file-access.sh\" || exit 2" }
 ]
 ```
+
+The script path is anchored with `${CLAUDE_PROJECT_DIR}` (the
+project root Claude Code exports to hook commands), so the hook is
+found even after the session's current directory changes. If the
+variable is unset the path does not exist and the `|| exit 2` tail
+below turns that into a deny.
 
 The `|| exit 2` tail is a fail-closed safety net: if the wrapper
 crashes, the script file is missing, or `bash` itself is not on
@@ -226,7 +236,9 @@ prints nothing and exits 0; deny prints a JSON object on stdout
 and exits 0. The wrapper and the Python script are interchangeable
 for testing — both honor the same input and produce the same output.
 
-Set `WORKSPACE` to this project's root for the examples below.
+Set `WORKSPACE` to this project's root for the examples below. The
+`cwd` field in the payloads is ignored by the hook, which always
+uses the project root that contains `.claude/`.
 
 ```bash
 WORKSPACE="$(pwd)"

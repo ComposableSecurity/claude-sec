@@ -79,7 +79,10 @@ exact decision order:
    `MultiEdit`, `NotebookEdit`) MUST skip this step — `allow-paths.txt`
    is read-only.
 2. **Deny** everything else outside the workspace
-   (i.e. outside the PreToolUse event's `.cwd`).
+   (i.e. outside the project root, which is the parent of the
+   `.claude/` directory the hook is installed in. Never derive the
+   workspace from the PreToolUse event's `.cwd`, because it changes
+   during a session).
 3. **Deny** anything inside `.claude/` (implicit protection of the
    hardening config itself). **Exceptions:**
    - `deny-workspace-paths.txt` is **always readable** (so the

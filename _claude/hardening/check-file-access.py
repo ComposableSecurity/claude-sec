@@ -8,7 +8,10 @@ based on policy files that live next to this script.
 Policy order:
     1. If the tool is `Read` AND the target matches an entry in
        allow-paths.txt, allow.
-    2. Deny if the target is outside the workspace root (event .cwd).
+    2. Deny if the target is outside the workspace root (the project
+       root, i.e. the parent of the `.claude/` directory this script
+       lives in, not the event's `cwd`, which changes during a
+       session).
     3. Deny if the target is **anywhere inside `.claude/`**
        (implicit protection of the hardening config itself).
        *Exceptions:*
@@ -57,6 +60,11 @@ from typing import List
 
 HARDENING_DIR = Path(__file__).resolve().parent
 CLAUDE_DIR = HARDENING_DIR.parent  # the .claude/ root
+# The workspace root is fixed by where the hardening template was
+# installed. It is not taken from the event's `cwd`, because that
+# field follows `cd` and worktree switches and would move the
+# protected scope (and the base of relative policy entries).
+PROJECT_ROOT = CLAUDE_DIR.parent
 ALLOW_PATHS_FILE = HARDENING_DIR / "allow-paths.txt"
 DENY_PATHS_FILE = HARDENING_DIR / "deny-workspace-paths.txt"
 SETTINGS_FILE = CLAUDE_DIR / "settings.json"
@@ -184,8 +192,7 @@ def main() -> int:
         )
         return 0
 
-    cwd = event.get("cwd") or os.getcwd()
-    workspace = _resolve(str(cwd), Path(os.getcwd()))
+    workspace = _resolve(str(PROJECT_ROOT), PROJECT_ROOT)
     target = _resolve(file_path, workspace)
     claude_dir = _resolve(str(CLAUDE_DIR), workspace)
     target_in_claude = _matches(target, claude_dir)
