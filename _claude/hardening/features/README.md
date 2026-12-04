@@ -14,9 +14,18 @@ the user).
 {
   "title": "Short feature name shown in the prompt",
   "description": "One- or two-sentence explanation of what enabling adds.",
+  "minClaudeVersion": "Optional. Oldest Claude Code version the patch needs, e.g. 2.1.314",
   "patch": { /* JSON fragment to merge into .claude/settings.json */ }
 }
 ```
+
+`minClaudeVersion` is optional. When it is set, `claude-sec
+configure` compares it with the version reported by `claude
+--version`: if the installed Claude Code is older, the feature is
+skipped without a prompt; if the version cannot be detected, a
+warning is printed and the user is still asked. Only `patch` is
+merged into the settings; `title`, `description` and
+`minClaudeVersion` are metadata.
 
 ## Merge semantics
 

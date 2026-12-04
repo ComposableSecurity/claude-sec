@@ -204,7 +204,9 @@ hook command:
 ```json
 "hooks": [
   { "type": "command",
-    "command": "bash \"${CLAUDE_PROJECT_DIR}/.claude/hardening/check-file-access.sh\" || exit 2" }
+    "command": "bash \"${CLAUDE_PROJECT_DIR}/.claude/hardening/check-file-access.sh\" || exit 2",
+    "timeout": 30,
+    "onFailure": "block" }
 ]
 ```
 
@@ -219,6 +221,13 @@ crashes, the script file is missing, or `bash` itself is not on
 `PATH`, the shell falls through and exits `2`, which Claude Code
 treats as a hard deny on the tool call. A broken hook never leaves
 the file tools unguarded.
+
+`|| exit 2` cannot cover a hook that Claude Code itself gives up on,
+such as one that hits its timeout. For that case the entry sets
+`"onFailure": "block"` (Claude Code 2.1.295 or newer): a timeout, a
+command that cannot start, or any other hook failure blocks the tool
+call. `"timeout": 30` keeps a hung hook from stalling the session
+for the 600-second default.
 
 ### Handling missing Python
 

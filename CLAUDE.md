@@ -206,6 +206,10 @@ existing deny rule.
   - Do not change the `.sh` wrapper's missing-Python behavior from
     "fail closed" to "fail open". A host without Python must not
     silently bypass the policy.
+  - Do not remove `"onFailure": "block"` from the file-access hook
+    entry and do not raise its `timeout` above a few tens of
+    seconds. `onFailure` turns hook timeouts and other failures
+    that `|| exit 2` cannot catch into a blocked tool call.
   - Do not drop the `|| exit 2` tail from the file-access hook
     command. It converts wrapper crashes, missing wrapper files,
     and a missing `bash` into a Claude Code hard-deny (exit code

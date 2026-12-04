@@ -32,6 +32,9 @@ BIN_NAME="claude-sec"
 TEMPLATE_NAME="_claude"
 DEST_NAME=".claude"
 FEATURES_REL="hardening/features"   # path of features/ relative to DEST_NAME (or TEMPLATE_NAME)
+# Oldest Claude Code release that supports every key in the security
+# floor (hook "onFailure": "block" needs 2.1.295).
+FLOOR_MIN_CLAUDE_VERSION="2.1.295"
 
 # ---------- colors ----------
 #
@@ -91,6 +94,33 @@ resolve_script_dir() {
 
 SCRIPT_DIR="$(resolve_script_dir)"
 
+# Print the installed Claude Code version (e.g. 2.1.336), or nothing
+# if `claude` is not on PATH or its output has no version number.
+claude_version() {
+    command -v claude >/dev/null 2>&1 || return 0
+    claude --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n 1 || true
+}
+
+# version_ge A B: succeed if dotted version A >= B.
+version_ge() {
+    [ "$(printf '%s\n%s\n' "$1" "$2" | sort -t. -k1,1n -k2,2n -k3,3n | head -n 1)" = "$2" ]
+}
+
+# Warn when the installed Claude Code is too old for the security
+# floor, or when its version cannot be detected.
+check_claude_version() {
+    local have
+    have="$(claude_version)"
+    if [ -z "$have" ]; then
+        warn "could not detect the Claude Code version ('claude' missing from PATH or no version in its output)"
+        note "  the security floor needs Claude Code >= $FLOOR_MIN_CLAUDE_VERSION"
+    elif ! version_ge "$have" "$FLOOR_MIN_CLAUDE_VERSION"; then
+        warn "Claude Code $have is older than $FLOOR_MIN_CLAUDE_VERSION"
+        note "  some settings in the security floor (hook onFailure) are not supported;"
+        note "  update Claude Code before using this project"
+    fi
+}
+
 usage() {
     cat <<EOF
 ${C_BOLD}${C_CYAN}claude-sec${C_RESET} — install / update the Claude Code hardening template.
@@ -145,6 +175,7 @@ cmd_dot() {
     cp -R "$src" "$dest"
 
     ok "template installed to $dest"
+    check_claude_version
     printf '\n'
 
     if confirm_yes "would you like to customize the optional security layers now (recommended)?"; then
@@ -183,6 +214,9 @@ cmd_configure() {
     step "configuring optional features in $dest_settings"
     printf '\n'
 
+    local have_version
+    have_version="$(claude_version)"
+
     local enabled_count=0
     local feature_file
     for feature_file in "$features_dir"/*.json; do
@@ -198,6 +232,20 @@ cmd_configure() {
         if [ -n "$description" ]; then
             # Wrap the description for legibility.
             printf '%s   %s%s%s\n' "$TAG" "$C_DIM" "$description" "$C_RESET"
+        fi
+
+        # Version gate: a feature may declare the oldest Claude Code
+        # release that supports its settings.
+        local min_version
+        min_version="$(_feature_meta "$feature_file" minClaudeVersion)"
+        if [ -n "$min_version" ]; then
+            if [ -z "$have_version" ]; then
+                warn "needs Claude Code >= $min_version; the installed version could not be detected"
+            elif ! version_ge "$have_version" "$min_version"; then
+                note "skipped: $title (needs Claude Code >= $min_version, installed $have_version)"
+                printf '\n'
+                continue
+            fi
         fi
 
         if confirm "enable this feature?"; then

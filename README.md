@@ -72,6 +72,14 @@ Defaults (overridable via env vars):
 
 - `CLAUDE_SEC_BIN_DIR` — `~/.local/bin`.
 
+Claude Code version check: the security floor needs Claude Code
+2.1.295 or newer (for the hook `onFailure` key). `claude-sec .`
+reads the installed version from `claude --version` and prints a
+warning when it is older or cannot be detected. `claude-sec
+configure` skips an optional feature whose `minClaudeVersion` is
+newer than the installed version, and warns (but still asks) when
+the version cannot be detected.
+
 The hardening setup targets macOS and Linux. Windows hosts are not
 supported by this version.
 
@@ -433,7 +441,9 @@ This section documents every parameter used in `.claude/settings.json`.
 - **Hook:**
   ```json
   [ { "type": "command",
-      "command": "bash \"${CLAUDE_PROJECT_DIR}/.claude/hardening/check-file-access.sh\" || exit 2" } ]
+      "command": "bash \"${CLAUDE_PROJECT_DIR}/.claude/hardening/check-file-access.sh\" || exit 2",
+      "timeout": 30,
+      "onFailure": "block" } ]
   ```
 - **Controls:** Intercepts every built-in file-tool call and
   decides allow or deny against the policy: the workspace deny
@@ -445,6 +455,15 @@ This section documents every parameter used in `.claude/settings.json`.
   which directory the session has moved to. See
   [`_claude/hardening/README.md`](_claude/hardening/README.md) for
   the full policy semantics.
+- **`timeout` / `onFailure`:** `onFailure: "block"` makes any hook
+  failure (timeout, a command that cannot start, a non-zero exit
+  other than 2) block the tool call instead of letting it through.
+  `timeout: 30` caps a hung hook at 30 seconds instead of the
+  600-second default. Status: `onFailure` requires Claude Code
+  2.1.295 or newer. Older releases (tested with 2.1.294) ignore the
+  unknown `onFailure` key and load the rest of the file, so the hook
+  still runs, but a timeout or a hook that cannot start does not
+  block the tool call.
 
 ### `hooks.PreToolUse[1]` — MCP review prompt
 
