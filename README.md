@@ -273,14 +273,24 @@ This section documents every parameter used in `.claude/settings.json`.
 
 ### `sandbox.filesystem.allowWrite` / `sandbox.filesystem.denyWrite`
 
-- **Default values:** `[]` / `[]`
+- **Default values:** `[]` / `["./.claude/hardening"]`
 - **Controls:** Write scope visible to sandboxed processes.
   `allowWrite` is the write allowlist; `denyWrite` carves holes
-  out of it. Both ship empty in the template;
+  out of it. `allowWrite` ships empty. `denyWrite` ships with
+  `./.claude/hardening` (relative to the project root);
   `claude-sec update-paths` extends it with the workspace deny
   paths (mirrored from `deny-workspace-paths.txt`) and leaves
   external sensitive paths out by default.
-- **Why:** Same rationale as the read-side keys, but for writes.
+- **Why `./.claude/hardening`:** that directory holds the hook
+  scripts and the policy files. Claude Code's built-in sandbox
+  protection covers the settings files and `.claude/hooks`,
+  `.claude/skills`, `.claude/agents` and `.claude/commands`, but
+  not other `.claude/` subdirectories, so without this entry a
+  sandboxed `Bash` command could rewrite the hook (which then runs
+  outside the sandbox) or clear the deny list. Only this directory
+  is listed, not all of `.claude/`, so `git` and build commands
+  keep working inside worktrees under `.claude/worktrees/`.
+- **Why (other entries):** Same rationale as the read-side keys, but for writes.
   External sensitive paths are deliberately not added to
   `denyWrite` by default because that would block legitimate
   shell operations (e.g. `ssh-keygen` writing to `~/.ssh/`).

@@ -187,8 +187,13 @@ existing deny rule.
     precondition check, or its guardrails section. The skills are
     the user-facing contract for first-run setup; alterations
     must be paired with a docs sync in `README.md`.
-  - `sandbox.filesystem.denyRead` and `sandbox.filesystem.denyWrite`
-    must only be written by `claude-sec update-paths`. Its merge
+  - `sandbox.filesystem.denyWrite` must keep the
+    `./.claude/hardening` entry shipped in the template. It stops
+    sandboxed `Bash` from rewriting the hook scripts and policy
+    files, which Claude Code does not protect on its own.
+  - Apart from that template default, `sandbox.filesystem.denyRead`
+    and `sandbox.filesystem.denyWrite` must only be written by
+    `claude-sec update-paths`. Its merge
     is set-style: every active rule from
     `deny-workspace-paths.txt` is added to both arrays if it
     isn't already there, and **no existing entry is ever

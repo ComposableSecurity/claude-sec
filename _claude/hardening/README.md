@@ -135,6 +135,16 @@ file tools — neither readable nor writable. That's intentional:
 it keeps the agent away from the surface that governs its own
 restrictions.
 
+The hook only guards Claude Code's file tools. Shell commands are
+covered by the sandbox: `.claude/settings.json` ships
+`sandbox.filesystem.denyWrite: ["./.claude/hardening"]`, so a
+sandboxed `Bash` command cannot modify the hook scripts or the
+policy files in this directory either. Claude Code protects the
+settings files and `.claude/hooks`, `.claude/skills`,
+`.claude/agents` and `.claude/commands` from sandboxed writes on
+its own, but not `.claude/hardening/`, which is why the entry is
+needed. Sandboxed commands can still read this directory.
+
 To re-open `deny-workspace-paths.txt` for writing later, clear the
 file from outside Claude Code (remove every active rule). Don't do
 this casually — once the file is empty, the agent can rewrite the
