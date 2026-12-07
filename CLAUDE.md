@@ -11,7 +11,8 @@ The hardening scope is:
 
 - `claude-sec` (the installer + configurator script at the repo
   root; provides `.`, `configure`, `scan`, `network`,
-  `update-paths`, `guidance`, `update`, `self-install`)
+  `update-paths`, `guidance`, `update`, `version`, `self-install`)
+- `release-signers` (SSH keys allowed to sign release tags)
 - `_claude/settings.json` (the **security floor** —
   `claude-sec .` copies it to `.claude/settings.json` at install
   time. Holds only the core floor; optional features are added by
@@ -282,6 +283,14 @@ more than one hard link.
     Only the floor's own hooks are dropped from the previous
     settings, one hook at a time: other hooks in the same group and
     groups that share a `matcher` with the floor stay.
+  - `claude-sec update` must only move the checkout to a `vX.Y.Z`
+    tag whose signature verifies against the `release-signers` file
+    of the checkout that is already installed (copied before
+    anything changes), with git signing settings passed on the
+    command line rather than taken from the user's configuration.
+    It must show the changes and ask first, refuse local changes,
+    and never force-fetch tags. Following a branch stays an explicit
+    `--branch` option.
   - Do not change the `.sh` wrapper's missing-Python behavior from
     "fail closed" to "fail open". A host without Python must not
     silently bypass the policy.

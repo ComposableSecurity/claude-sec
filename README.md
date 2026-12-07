@@ -48,6 +48,9 @@ Installation steps:
 ```bash
 git clone https://github.com/ComposableSecurity/claude-sec ~/.claude-sec     # put the repo wherever you like
 cd ~/.claude-sec
+git checkout "$(git tag -l 'v*' --sort=-v:refname | head -n 1)"   # newest release
+git -c gpg.format=ssh -c gpg.ssh.allowedSignersFile=release-signers \
+    verify-tag "$(git describe --tags)"    # check the release signature (see below)
 ./claude-sec self-install                  # one-time: symlink into PATH
 cd ~/some-project
 claude-sec .                               # drop the security floor into ./.claude, optionally configure additional layers,
@@ -64,9 +67,30 @@ claude-sec scan
 To upgrade later:
 
 ```bash
-claude-sec update                          # git pull inside the cloned repo
+claude-sec update                          # move the checkout to the newest signed release
 cd ~/some-project && claude-sec .          # upgrade the security floor in place and re-confirm optional layers
 ```
+
+Releases are annotated tags `vX.Y.Z` signed with an SSH key listed
+in `release-signers` at the repo root. On the first install, check
+that the key in that file is the one the maintainers publish before
+you trust it; the `verify-tag` line above only proves that the tag
+matches the file it ships with. After that, `claude-sec update`:
+
+1. fetches the release tags (a tag that was moved on the remote
+   makes the fetch fail);
+2. verifies the newest tag with the `release-signers` file of the
+   version you already have, not the one being installed, so a
+   pushed tag cannot bring its own key;
+3. shows the commits and changed files and asks before it checks
+   the tag out.
+
+It refuses an unsigned tag, a tag signed by an unknown key, and a
+checkout with local changes. A new signing key is added in a
+release signed with the current key. `claude-sec update --branch`
+follows the current branch instead, without a signature check, for
+people working on claude-sec itself. A project only gets the new
+template when you run `claude-sec .` in it.
 
 Running `claude-sec .` in a project that already has `.claude/`
 upgrades it in place instead of replacing it:
@@ -104,7 +128,8 @@ with `.claude/`. Upgrading needs `python3`.
 | `claude-sec scan` | Deterministic scan of the project for credential-shaped files and directories (`.env` and `.env.*` except templates such as `.env.example`, `*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.jks`, `*.keystore`, `*.kdbx`, SSH private keys, `.netrc`, `.npmrc`, `.pypirc`, `.htpasswd`, `.git-credentials`, `*.tfstate`, `credentials*.json`, `service-account*.json`, `*.ovpn`, and `secrets/`, `.secrets/`, `private_keys/` directories). Skips `.git`, `.claude`, `node_modules` and virtualenvs. Lists only paths the deny list does not cover yet, appends them to `./.claude/hardening/deny-workspace-paths.txt` after you confirm, then runs `update-paths`. Re-run it when new secret files appear. Requires `python3`. |
 | `claude-sec network [status\|lock\|ask\|allowlist]` | Shows or switches the network mode of sandboxed commands by adding or removing only the `"*"` entry of `sandbox.network.deniedDomains`. `allowlist` requires `sandbox.network.strictAllowlist: true` in user or managed settings and refuses otherwise. See [Network modes](#network-modes). Requires `python3`. |
 | `claude-sec update-paths` | Checks every active rule (no wildcards, no `..` leaving the project; it stops without changes otherwise), then mirrors every active rule from `./.claude/hardening/deny-workspace-paths.txt` (normalized, plus the real path of entries that go through a symlink) into `sandbox.filesystem.denyRead` and `sandbox.filesystem.denyWrite`, and as `Read(...)` / `Edit(...)` rules into `permissions.deny`, in `./.claude/settings.json`. Set-style merge: adds missing rules, never removes existing entries (so user-added external paths like `~/.ssh/` survive re-runs). Idempotent. Requires `python3`. |
-| `claude-sec update` | `git pull --ff-only` inside the cloned repo. |
+| `claude-sec update` | Moves the cloned repo to the newest release tag after checking its signature against `release-signers` of the installed version, showing the changes and asking (see above). `--branch` fast-forwards the current branch instead, unverified. Requires `git` and `ssh-keygen`. |
+| `claude-sec version` | Shows the release (or commit) the cloned repo is on and whether its tag signature matches `release-signers`. |
 | `claude-sec self-install` | Symlinks the script into `$CLAUDE_SEC_BIN_DIR/claude-sec` so it works from any directory. **Does not clone or move the repo** — the symlink resolves back through to it. |
 
 Defaults (overridable via env vars):

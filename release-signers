@@ -1,0 +1,9 @@
+# Keys allowed to sign claude-sec release tags (git "allowed signers"
+# format, see ssh-keygen(1) ALLOWED SIGNERS).
+#
+# `claude-sec update` verifies a new release tag with the copy of this
+# file in the checkout that is already installed, never with the one
+# it is about to install, so a pushed tag cannot bring its own key.
+# Rotate a key by adding the new one in a release signed with the old
+# one, and remove the old one in a later release.
+claude-sec-release namespaces="git" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPH8uIVLZ7dIXeuIJroLMkefW03Gac8h3e/S1ge+IKhL claude-sec release signing

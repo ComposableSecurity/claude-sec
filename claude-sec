@@ -31,7 +31,12 @@
 #   guidance       Review the claude-security-guidance.md draft at the
 #                  project root and install it into ./.claude/ (or keep
 #                  an empty, locked file if it is not accepted).
-#   update         git pull --ff-only inside this checkout.
+#   update         Move this checkout to the newest release tag after
+#                  verifying its signature with release-signers of the
+#                  installed version, showing the changes and asking.
+#                  `update --branch` follows the current branch instead
+#                  (unverified, for development).
+#   version        Show the release or commit of this checkout.
 #   self-install   Symlink this script into $CLAUDE_SEC_BIN_DIR so it's
 #                  available as `claude-sec` on $PATH. The script
 #                  stays in the cloned repo; updates flow through it.
@@ -181,7 +186,11 @@ ${C_BOLD}SUBCOMMANDS${C_RESET}
                    the guidance skill and, after you confirm it, install it
                    into ${C_DIM}./.claude/${C_RESET}. Without a confirmed draft an empty,
                    write-protected file is kept there instead.
-    ${C_GREEN}update${C_RESET}         ${C_DIM}git pull --ff-only${C_RESET} inside this checkout.
+    ${C_GREEN}update${C_RESET}         Move this checkout to the newest signed release (${C_DIM}vX.Y.Z${C_RESET} tag).
+                   The signature is checked against ${C_DIM}release-signers${C_RESET} of the
+                   installed version; the changes are shown before you confirm.
+                   ${C_DIM}update --branch${C_RESET} follows the current branch instead (unverified).
+    ${C_GREEN}version${C_RESET}        Show the release or commit of this checkout.
     ${C_GREEN}self-install${C_RESET}   Symlink this script into ${C_DIM}BIN_DIR${C_RESET} so 'claude-sec'
                    works from any directory. Does ${C_BOLD}not${C_RESET} clone or move
                    the repo; you keep it wherever you cloned it.
@@ -1544,19 +1553,150 @@ print(f"{len(rules)} {added_read} {added_write} {added_perm}")
 PYEOF
 }
 
-# `update` — git pull in this checkout
-cmd_update() {
-    [ -d "$SCRIPT_DIR/.git" ] || \
-        die "$SCRIPT_DIR is not a git checkout — clone the repo and re-run from there"
-    command -v git >/dev/null 2>&1 || die "git is required but was not found on PATH"
+# ---------- releases ----------
+#
+# Releases are annotated tags vX.Y.Z signed with an SSH key listed in
+# release-signers. A new tag is verified with the release-signers file
+# of the checkout that is already installed, so a pushed tag cannot
+# bring its own key.
 
-    local branch rev
-    branch="$(git -C "$SCRIPT_DIR" rev-parse --abbrev-ref HEAD)"
-    step "fetching origin (branch ${C_BOLD}$branch${C_RESET})"
-    git -C "$SCRIPT_DIR" fetch --quiet origin
-    git -C "$SCRIPT_DIR" pull --ff-only origin "$branch"
-    rev="$(git -C "$SCRIPT_DIR" rev-parse --short HEAD)"
-    ok "updated $SCRIPT_DIR to $rev (branch $branch)"
+SIGNERS_NAME="release-signers"
+
+# Helper: run git in this checkout.
+_git() { git -C "$SCRIPT_DIR" "$@"; }
+
+# Helper: verify the signature of tag $1 with allowed signers file $2.
+# Only the settings below are used for the check, whatever the user's
+# git configuration says.
+_verify_tag() {
+    [ "$(_git cat-file -t "refs/tags/$1" 2>/dev/null)" = tag ] || return 1
+    _git -c gpg.format=ssh -c gpg.ssh.program=ssh-keygen \
+         -c gpg.ssh.allowedSignersFile="$2" \
+         verify-tag "refs/tags/$1" >/dev/null 2>&1
+}
+
+# Helper: print the newest vX.Y.Z tag (with $1 = HEAD, the newest one
+# that points at the checked-out commit).
+_latest_release() {
+    _git tag -l 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname ${1:+--points-at "$1"} | head -n 1
+}
+
+# Helper: common checks for update and version.
+_release_checks() {
+    [ -d "$SCRIPT_DIR/.git" ] || \
+        die "$SCRIPT_DIR is not a git checkout, clone the repo and re-run from there"
+    command -v git >/dev/null 2>&1 || die "git is required but was not found on PATH"
+    command -v ssh-keygen >/dev/null 2>&1 || \
+        die "ssh-keygen is required to verify release signatures but was not found on PATH"
+}
+
+# `update`: move this checkout to the newest signed release, or with
+#           --branch to the tip of the current branch. Both show what
+#           changes and ask first.
+cmd_update() {
+    _release_checks
+    case "${1:-}" in
+        "") ;;
+        --branch) [ $# -eq 1 ] || die "usage: claude-sec update [--branch]" ;;
+        *) die "usage: claude-sec update [--branch]" ;;
+    esac
+    if [ -n "$(_git status --porcelain --untracked-files=no)" ]; then
+        die "$SCRIPT_DIR has local changes; commit or discard them first"
+    fi
+
+    if [ "${1:-}" = --branch ]; then
+        _update_branch
+        return
+    fi
+
+    [ -f "$SCRIPT_DIR/$SIGNERS_NAME" ] || \
+        die "no $SIGNERS_NAME in $SCRIPT_DIR, cannot verify releases"
+    # Keep the trusted signers before anything in the checkout changes.
+    local signers
+    signers="$(mktemp)"
+    cp "$SCRIPT_DIR/$SIGNERS_NAME" "$signers"
+
+    step "fetching release tags from origin"
+    # No --force: a release tag that was moved on the remote makes the
+    # fetch fail instead of silently replacing the local tag.
+    if ! _git fetch --quiet --no-tags origin 'refs/tags/v*:refs/tags/v*'; then
+        rm -f "$signers"
+        die "could not fetch release tags (a tag that changed on the remote is refused)"
+    fi
+
+    local latest current
+    latest="$(_latest_release)"
+    if [ -z "$latest" ]; then
+        rm -f "$signers"
+        die "no release tags (vX.Y.Z) found on origin"
+    fi
+    current="$(_latest_release HEAD)"
+    if [ "$current" = "$latest" ]; then
+        rm -f "$signers"
+        ok "already at the newest release $latest"
+        return 0
+    fi
+
+    if ! _verify_tag "$latest" "$signers"; then
+        rm -f "$signers"
+        die "$latest is not signed by a key in $SIGNERS_NAME of the installed version; not updating"
+    fi
+    rm -f "$signers"
+    ok "$latest is signed by a trusted release key"
+
+    local target="refs/tags/$latest^{commit}"
+    if ! _git merge-base --is-ancestor HEAD "$target"; then
+        warn "$latest does not contain the commit you are on ($(_git rev-parse --short HEAD));"
+        warn "this is a downgrade or you are on unreleased work"
+    fi
+    info "changes from ${current:-$(_git rev-parse --short HEAD)} to $latest:"
+    _git --no-pager log --oneline "HEAD..$target" | sed 's/^/    /' | cat -v
+    _git --no-pager diff --stat "HEAD" "$target" | sed 's/^/    /' | cat -v
+    confirm "switch $SCRIPT_DIR to $latest?" || die "aborted by user"
+    _git -c advice.detachedHead=false checkout --quiet --detach "$target"
+    ok "updated $SCRIPT_DIR to $latest"
+    note "run 'claude-sec .' in each project to upgrade its .claude/"
+}
+
+# Helper: fast-forward the current branch after showing the changes.
+# Not verified: for people working on claude-sec itself.
+_update_branch() {
+    local branch
+    branch="$(_git symbolic-ref --quiet --short HEAD)" || \
+        die "not on a branch (release checkout); use 'claude-sec update' or check out a branch"
+    warn "--branch follows unreleased commits on $branch; they are not signature-checked"
+    step "fetching origin/$branch"
+    _git fetch --quiet origin "$branch" || die "could not fetch origin/$branch"
+    if [ -z "$(_git rev-list "HEAD..FETCH_HEAD")" ]; then
+        ok "$branch is up to date"
+        return 0
+    fi
+    info "changes on origin/$branch:"
+    _git --no-pager log --oneline "HEAD..FETCH_HEAD" | sed 's/^/    /' | cat -v
+    _git --no-pager diff --stat "HEAD" "FETCH_HEAD" | sed 's/^/    /' | cat -v
+    confirm "fast-forward $branch to these commits?" || die "aborted by user"
+    _git merge --quiet --ff-only FETCH_HEAD || die "cannot fast-forward $branch"
+    ok "updated $branch to $(_git rev-parse --short HEAD)"
+}
+
+# `version`: show which release (or commit) this checkout is on and
+#            whether its tag signature checks out.
+cmd_version() {
+    _release_checks
+    local tag rev
+    rev="$(_git rev-parse --short HEAD)"
+    tag="$(_latest_release HEAD)"
+    if [ -z "$tag" ]; then
+        info "claude-sec at commit $rev (not a release)"
+    elif [ -f "$SCRIPT_DIR/$SIGNERS_NAME" ] && _verify_tag "$tag" "$SCRIPT_DIR/$SIGNERS_NAME"; then
+        info "claude-sec $tag ($rev), signed by a key in $SIGNERS_NAME"
+    else
+        info "claude-sec $tag ($rev)"
+        warn "the tag signature does not match $SIGNERS_NAME"
+    fi
+    if [ -n "$(_git status --porcelain --untracked-files=no)" ]; then
+        warn "the checkout has local changes"
+    fi
 }
 
 # `self-install` — symlink this script into BIN_DIR
@@ -1599,6 +1739,7 @@ main() {
         network)          cmd_network "$@" ;;
         guidance)         cmd_guidance "$@" ;;
         update)           cmd_update "$@" ;;
+        version)          cmd_version "$@" ;;
         self-install)     cmd_self_install "$@" ;;
         help|-h|--help)   usage ;;
         *)
