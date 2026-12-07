@@ -46,9 +46,15 @@ settings:
 - **Objects** are deep-merged (keys in `patch` are added to the
   target; nested objects recurse).
 - **Hook arrays** (`hooks.SessionStart`, `hooks.PreToolUse`, etc.)
-  are **upserted by `matcher`** — if the target already has an
-  entry with the same `matcher`, it is replaced; otherwise the new
-  entry is appended.
+  are merged **per hook**, not per `matcher`. Every hook in a
+  snippet carries a `statusMessage` starting with `claude-sec:`.
+  Before the snippet's group is added, the snippet's own earlier
+  hooks are taken out of groups with the same `matcher`: hooks with
+  the same `statusMessage`, and the snippet's hook without it
+  (installed before the marker existed). The snippet's group takes
+  the place of the first group emptied that way, or is appended.
+  Other groups and hooks, including the user's own hooks with the
+  same `matcher`, are kept.
 - **Other arrays** are appended only if the new element is not
   already present (set-style merge).
 - **Scalars** are replaced.
@@ -59,11 +65,11 @@ the same answers leaves `.claude/settings.json` unchanged.
 ## Feature state and disabling
 
 `claude-sec configure status` compares each `patch` with the
-settings: `on` when every value, list item and hook entry of the
-patch is present, `off` when none is, and `partial` otherwise (also
-when a hook entry with the patch's `matcher` exists with other
-content). The feature name is the file name without the `NN-`
-prefix and `.json`.
+settings: `on` when every value, list item and hook of the patch is
+present, `off` when none is, and `partial` otherwise (also when one
+of the snippet's own hooks, found by its `statusMessage`, exists
+with other content). Hooks of anyone else are ignored. The feature
+name is the file name without the `NN-` prefix and `.json`.
 
 `claude-sec configure disable <feature>` (or answering "no" to
 keeping a feature) reverses the patch:
@@ -72,9 +78,10 @@ keeping a feature) reverses the patch:
   and the floor does not define them.
 - **List items** of the patch are removed, except items the floor
   list also has.
-- **Hook entries** are removed only if they are identical to the
-  patch entry; a changed entry with the same `matcher` is kept and
-  reported.
+- **Hooks** are removed only if they are identical to the patch
+  hook (with or without the `statusMessage` marker); an own hook
+  changed by hand is kept and reported. Groups left without hooks
+  are removed. Other hooks are not touched.
 - **Objects and lists** left empty are removed unless the floor
   defines them.
 
@@ -92,8 +99,7 @@ restores the previous settings, when its patch:
 - sets a key that the floor defines to a different value (for
   example `sandbox.enabled: false`), or changes its type;
 - contains a hook entry with the same `matcher` as a floor hook
-  entry, which the upsert would otherwise replace (for example the
-  file-access hook).
+  entry (for example the file-access hook).
 
 Keys the floor does not define, new list items and hook entries
 with new matchers are allowed.

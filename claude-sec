@@ -315,9 +315,10 @@ _upgrade_existing() {
 # template settings ($2), in place. The template is applied as a patch
 # on top of the previous settings, so every key the floor sets keeps
 # the floor value, arrays become the union of both, and keys only the
-# previous settings had are kept. Entries for this tool's own hooks are
-# dropped from the previous settings first, so a changed matcher does
-# not leave a stale duplicate behind.
+# previous settings had are kept. This tool's own hooks (the hook
+# scripts of the floor) are dropped from the previous settings first,
+# so a changed matcher does not leave a stale duplicate behind; other
+# hooks, also those in the same group, are kept.
 _settings_upgrade() {
     local old="$1" dest="$2"
     python3 - "$old" "$dest" <<'PYEOF'
@@ -333,8 +334,8 @@ if not isinstance(old, dict):
 
 OWN_HOOK_SCRIPTS = ("check-file-access.sh", "check-session-start.sh")
 
-def own(entry):
-    text = json.dumps(entry)
+def own(hook):
+    text = json.dumps(hook)
     return any(name in text for name in OWN_HOOK_SCRIPTS)
 
 # Hooks are handled separately so the floor's own entries stay first
@@ -374,11 +375,16 @@ for event, entries in old_hooks.items():
     if not isinstance(entries, list):
         continue
     current = hooks.setdefault(event, [])
-    matchers = {e.get("matcher") for e in current if isinstance(e, dict)}
     for entry in entries:
-        if own(entry):
-            continue
-        if isinstance(entry, dict) and entry.get("matcher") in matchers:
+        # Only this tool's own hooks are dropped (the floor has the
+        # current ones); other hooks in the same group, and groups
+        # that share a matcher with the floor, are kept.
+        if isinstance(entry, dict) and isinstance(entry.get("hooks"), list):
+            kept = [h for h in entry["hooks"] if not own(h)]
+            if not kept:
+                continue
+            entry = dict(entry, hooks=kept)
+        elif own(entry):
             continue
         current.append(entry)
 
@@ -637,13 +643,30 @@ MISSING = object()
 def child(node, key):
     return node.get(key, MISSING) if isinstance(node, dict) else MISSING
 
-def same_matcher(item, items):
-    return isinstance(item, dict) and "matcher" in item and any(
-        isinstance(e, dict) and e.get("matcher") == item["matcher"] for e in items)
+def is_group(item):
+    return isinstance(item, dict) and "matcher" in item
+
+def group_hooks(items, matcher):
+    """Every hook in the groups with this matcher."""
+    for e in items:
+        if isinstance(e, dict) and e.get("matcher") == matcher and isinstance(e.get("hooks"), list):
+            yield from e["hooks"]
+
+def ours(hook, snippet_hook):
+    """Same test as in _feature_apply: the snippet's statusMessage
+    marker, or the snippet hook without the marker."""
+    if not isinstance(hook, dict) or not isinstance(snippet_hook, dict):
+        return False
+    marker = snippet_hook.get("statusMessage")
+    if marker and hook.get("statusMessage") == marker:
+        return True
+    return hook == {k: v for k, v in snippet_hook.items() if k != "statusMessage"}
 
 def count(target, p):
     """Return (present, changed, total) for the leaves of patch node p.
-    A hook entry whose matcher is there with other content is changed."""
+    Hook entries count per hook: present if a group with the same
+    matcher holds it unchanged, changed if it holds an own hook of
+    this snippet with other content. Other hooks are not looked at."""
     if isinstance(p, dict):
         present = changed = total = 0
         for k, v in p.items():
@@ -652,9 +675,20 @@ def count(target, p):
         return present, changed, total
     if isinstance(p, list):
         items = target if isinstance(target, list) else []
-        present = sum(1 for item in p if item in items)
-        changed = sum(1 for item in p if item not in items and same_matcher(item, items))
-        return present, changed, len(p)
+        present = changed = total = 0
+        for item in p:
+            if is_group(item):
+                hooks = list(group_hooks(items, item["matcher"]))
+                for s in item.get("hooks") or []:
+                    total += 1
+                    if s in hooks:
+                        present += 1
+                    elif any(ours(h, s) for h in hooks):
+                        changed += 1
+            else:
+                total += 1
+                present += item in items
+        return present, changed, total
     return (1 if target is not MISSING and target == p else 0), 0, 1
 
 if action == "state":
@@ -669,6 +703,31 @@ if action == "state":
 
 notes = []
 
+def remove_hooks(groups, item, name):
+    """Take the snippet's hooks out of the groups with its matcher, in
+    place: unchanged copies (with or without the marker) go, an own
+    hook changed by hand stays and is reported, groups left without
+    hooks go. Other hooks stay."""
+    snippet_hooks = item.get("hooks") or []
+    legacy = [{k: v for k, v in s.items() if k != "statusMessage"}
+              for s in snippet_hooks if isinstance(s, dict)]
+    for group in list(groups):
+        if not (isinstance(group, dict) and group.get("matcher") == item["matcher"]
+                and isinstance(group.get("hooks"), list)):
+            continue
+        kept = []
+        for h in group["hooks"]:
+            if h in snippet_hooks or h in legacy:
+                continue
+            if any(ours(h, s) for s in snippet_hooks):
+                notes.append(f"kept {name} hook with matcher {item['matcher']!r}: "
+                             "it differs from the feature (changed by hand?)")
+            kept.append(h)
+        if not kept:
+            groups.remove(group)
+        else:
+            group["hooks"] = kept
+
 def remove(target, p, fl, where):
     for k, v in p.items():
         if k not in target:
@@ -682,13 +741,10 @@ def remove(target, p, fl, where):
             if isinstance(target[k], list):
                 keep = fk if isinstance(fk, list) else []
                 for item in v:
-                    if item in keep:
-                        continue
-                    if item in target[k]:
+                    if is_group(item):
+                        remove_hooks(target[k], item, name)
+                    elif item not in keep and item in target[k]:
                         target[k] = [e for e in target[k] if e != item]
-                    elif same_matcher(item, target[k]):
-                        notes.append(f"kept {name} entry with matcher {item['matcher']!r}: "
-                                     "it differs from the feature (changed by hand?)")
         elif target[k] == v and fk is MISSING:
             del target[k]
         if k in target and isinstance(target[k], (dict, list)) and not target[k] and fk is MISSING:
@@ -1180,8 +1236,10 @@ PYEOF
 }
 
 # Helper: deep-merge the snippet's "patch" into the target settings file.
-# Idempotent: dict keys merge by name, hook arrays upsert by `matcher`,
-# scalar arrays merge as a set, scalars replace. Writes back in-place.
+# Idempotent: dict keys merge by name, a hook entry replaces only the
+# snippet's own earlier hooks (statusMessage marker) in groups with the
+# same matcher, scalar arrays merge as a set, scalars replace. Writes
+# back in-place.
 # A patch may only add to the security floor ($3): it is refused if it
 # sets a value the floor defines to something else, or reuses the
 # matcher of a floor hook entry (which would replace that entry).
@@ -1228,18 +1286,43 @@ def merge(target, patch):
         out = list(target)
         for item in patch:
             if isinstance(item, dict) and "matcher" in item:
-                # Hook entries: upsert by matcher.
-                for i, existing in enumerate(out):
-                    if isinstance(existing, dict) and existing.get("matcher") == item["matcher"]:
-                        out[i] = item
-                        break
-                else:
-                    out.append(item)
-            else:
-                if item not in out:
-                    out.append(item)
+                out = upsert_group(out, item)
+            elif item not in out:
+                out.append(item)
         return out
     return patch
+
+def ours(hook, snippet_hook):
+    """A hook this snippet installed: it carries the snippet's
+    statusMessage marker, or it is the snippet hook without the marker
+    (installed before markers were added)."""
+    if not isinstance(hook, dict) or not isinstance(snippet_hook, dict):
+        return False
+    marker = snippet_hook.get("statusMessage")
+    if marker and hook.get("statusMessage") == marker:
+        return True
+    return hook == {k: v for k, v in snippet_hook.items() if k != "statusMessage"}
+
+def upsert_group(groups, item):
+    """Hook entries: take out every earlier copy of the snippet's own
+    hooks from groups with the same matcher, then put the snippet group
+    where the first group emptied that way was, or at the end. Groups
+    and hooks of anyone else are left alone."""
+    snippet_hooks = item.get("hooks") or []
+    out, slot = [], None
+    for group in groups:
+        if (isinstance(group, dict) and group.get("matcher") == item["matcher"]
+                and isinstance(group.get("hooks"), list)):
+            kept = [h for h in group["hooks"] if not any(ours(h, s) for s in snippet_hooks)]
+            if len(kept) != len(group["hooks"]):
+                if not kept:
+                    if slot is None:
+                        slot = len(out)
+                    continue
+                group = dict(group, hooks=kept)
+        out.append(group)
+    out.insert(len(out) if slot is None else slot, item)
+    return out
 
 merge(settings, patch)
 

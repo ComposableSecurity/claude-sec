@@ -86,8 +86,10 @@ upgrades it in place instead of replacing it:
    as `permissions.deny` and `sandbox.filesystem.denyRead` keep the
    previous entries plus the floor ones, and keys the floor does not
    set (enabled plugins, optional prompt hooks, the native workspace
-   boundary, ...) are kept. Old copies of this tool's own hook
-   entries are replaced by the current ones.
+   boundary, ...) are kept. Old copies of this tool's own hooks
+   (the floor's hook scripts) are replaced by the current ones; your
+   own hooks are kept, also when they share a group or a `matcher`
+   with them.
 
 To see what changed, extract the backup somewhere and compare it
 with `.claude/`. Upgrading needs `python3`.
@@ -164,8 +166,11 @@ whether to keep it, and "no" disables it. For a `partial` feature
 asked whether to apply it again, which replaces a changed hook
 entry, or to disable it; both default to no, and then nothing
 changes. The merge is idempotent:
-re-running with the same answers changes nothing, and hook entries
-are upserted by `matcher` (no duplicates).
+re-running with the same answers changes nothing. The prompt hooks
+carry a `statusMessage` starting with `claude-sec:`, which is how
+claude-sec finds its own hooks: enabling a feature again replaces
+only those, and hooks of your own with the same `matcher` (for
+example another `Bash` hook) are never replaced or removed.
 
 `claude-sec configure status` lists the features and their state,
 and `claude-sec configure enable <feature>` or `disable <feature>`
@@ -179,9 +184,9 @@ sets:
   `sandbox.filesystem.denyRead`; the deny list is mirrored again
   right after (as `update-paths` does), so paths that
   `deny-workspace-paths.txt` lists stay protected;
-- a prompt hook only if it is identical to the snippet's entry. An
-  entry with the same `matcher` that was changed by hand is kept,
-  with a warning (`enable` would replace it);
+- a prompt hook only if it is identical to the snippet's hook. A
+  claude-sec hook that was changed by hand is kept, with a warning
+  (`enable` would replace it); hooks of your own are not touched;
 - the plugin's `enabledPlugins` entry. The guidance files and their
   `denyWrite` entries stay.
 
@@ -702,7 +707,9 @@ This section documents every parameter used in `.claude/settings.json`.
 ### `hooks.PreToolUse[1]` — MCP review prompt
 
 - **Matcher:** `"mcp__.*"`
-- **Hook type:** `"prompt"`
+- **Hook type:** `"prompt"`, with `statusMessage`
+  `"claude-sec: MCP tool audit"` (shown while the hook runs; also
+  how `claude-sec configure` recognises its own hook)
 - **Controls:** Before any MCP tool call, asks Claude to audit the
   tool — identify it, classify it as safe or dangerous using the
   `/security-review` skill, refuse and surface a prompt when
@@ -723,7 +730,9 @@ This section documents every parameter used in `.claude/settings.json`.
 ### `hooks.PreToolUse[2]` — Bash review prompt
 
 - **Matcher:** `"Bash"`
-- **Hook type:** `"prompt"`
+- **Hook type:** `"prompt"`, with `statusMessage`
+  `"claude-sec: Bash file-access review"` (shown while the hook
+  runs; also how `claude-sec configure` recognises its own hook)
 - **Controls:** Before every Bash command, asks Claude to inspect
   the command line for paths that the file-access policy would
   block (outside-workspace or deny-listed) — including indirect

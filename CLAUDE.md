@@ -256,12 +256,18 @@ more than one hard link.
   - `claude-sec configure` is the **only** sanctioned writer of
     `enabledPlugins` entries and of the optional `prompt`-type
     PreToolUse entries (Bash, `mcp__.*`). Its merge must remain
-    idempotent: dict keys merge by name, hook arrays upsert by
-    `matcher`, scalar arrays merge as a set. Do not change those
-    semantics or duplicates and replacements will start happening
-    on re-runs. It must read feature snippets and the floor from its
-    own checkout, never from the project, and must refuse a patch
-    that changes a floor value or reuses a floor hook matcher. Write
+    idempotent: dict keys merge by name, hooks merge per hook (a
+    snippet replaces only its own earlier hooks, found by the
+    `claude-sec:` `statusMessage` marker or as the unmarked snippet
+    hook, in groups with the same `matcher`), scalar arrays merge as
+    a set. Do not change those semantics or duplicates and
+    replacements will start happening on re-runs. Never replace or
+    remove a hook claude-sec did not install, even when it shares a
+    `matcher` with one that it did. Every hook in a feature snippet
+    must carry a `statusMessage` starting with `claude-sec:`. It
+    must read feature snippets and the floor from its own checkout,
+    never from the project, and must refuse a patch that changes a
+    floor value or reuses a floor hook matcher. Write
     settings through a randomly named temp file, never a fixed
     `settings.json.tmp`. Disabling a feature may only remove what
     its snippet adds: never a floor value or floor list item, never
@@ -273,6 +279,9 @@ more than one hard link.
     `deny-workspace-paths.txt`, `allow-paths.txt` and files the
     template does not ship, and merge the previous `settings.json`
     into the floor so floor values win and no extra entry is lost.
+    Only the floor's own hooks are dropped from the previous
+    settings, one hook at a time: other hooks in the same group and
+    groups that share a `matcher` with the floor stay.
   - Do not change the `.sh` wrapper's missing-Python behavior from
     "fail closed" to "fail open". A host without Python must not
     silently bypass the policy.
