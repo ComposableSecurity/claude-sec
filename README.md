@@ -131,6 +131,7 @@ with `.claude/`. Upgrading needs `python3`.
 | `claude-sec update-paths` | Checks every active rule (no wildcards, no `..` leaving the project; it stops without changes otherwise), then mirrors every active rule from `./.claude/hardening/deny-workspace-paths.txt` (normalized, plus the real path of entries that go through a symlink) into `sandbox.filesystem.denyRead` and `sandbox.filesystem.denyWrite`, and as `Read(...)` / `Edit(...)` rules into `permissions.deny`, in `./.claude/settings.json`. Set-style merge: adds missing rules, never removes existing entries (so user-added external paths like `~/.ssh/` survive re-runs). Idempotent. Requires `python3`. |
 | `claude-sec update` | Moves the cloned repo to the newest release tag after checking its signature against `release-signers` of the installed version, showing the changes and asking (see above). `--branch` fast-forwards the current branch instead, unverified. Requires `git` and `ssh-keygen`. |
 | `claude-sec version` | Shows the release (or commit) the cloned repo is on and whether its tag signature matches `release-signers`. |
+| `claude-sec doctor` | Read-only check of the configuration in effect for the project in the current directory. See [Checking a project](#checking-a-project). Exits 1 if any check fails. Requires `python3`. |
 | `claude-sec self-install` | Symlinks the script into `$CLAUDE_SEC_BIN_DIR/claude-sec` so it works from any directory. **Does not clone or move the repo** — the symlink resolves back through to it. |
 
 Defaults (overridable via env vars):
@@ -147,6 +148,40 @@ the version cannot be detected.
 
 The hardening setup targets macOS and Linux. Windows hosts are not
 supported by this version.
+
+### Checking a project
+
+`claude-sec doctor` changes nothing; it prints `ok`, `warn` or `FAIL`
+for each check and exits 1 if anything failed, so it can run in CI:
+
+- **tools:** the Claude Code version against the minimum, `python3`,
+  and whether the claude-sec checkout is a signed release;
+- **settings:** every value of the security floor is in
+  `.claude/settings.json`, and no other source weakens it:
+  `.claude/settings.local.json` and managed settings must not change
+  a floor value; none of these files, nor `~/.claude/settings.json`,
+  may set `disableAllHooks`, `bypassPermissions` or
+  `enableAllProjectMcpServers`, or allow a whole tool
+  (`"Bash"`, `"Bash(*)"`, `"WebFetch"`, ...);
+- **installed files:** the hook scripts and skills in `.claude/`
+  match this claude-sec version (otherwise run `claude-sec .`);
+- **deny list:** its entries pass the `update-paths` checks and are
+  all mirrored into `sandbox.filesystem` and `permissions.deny`;
+- **file-access hook:** the installed hook is run with a few
+  synthetic tool calls (a write to `.claude/settings.json`, a read
+  outside the project and a read of a deny-list entry must be
+  denied; a read of a project file must be allowed);
+- **sandbox:** on Linux, bubblewrap and socat are installed and
+  bubblewrap can create a sandbox (it cannot, for example, when
+  `kernel.apparmor_restrict_unprivileged_userns` blocks it); on
+  macOS, `sandbox-exec` exists. With `failIfUnavailable`, Claude
+  Code refuses to run `Bash` without a working sandbox;
+- **state:** network mode, enabled features, partial features and
+  a deny-list proposal or guidance draft waiting for review.
+
+Settings delivered as managed settings other than the files listed
+in [Network modes](#network-modes), and options given on the
+`claude` command line, are not seen.
 
 ## First-time setup
 

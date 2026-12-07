@@ -38,6 +38,11 @@
 #                  `update --branch` follows the current branch instead
 #                  (unverified, for development).
 #   version        Show the release or commit of this checkout.
+#   doctor         Read-only check of the configuration in effect for the
+#                  project: floor values, weakening overrides in local,
+#                  user and managed settings, installed files, deny list
+#                  mirror, a live hook test and whether the sandbox can
+#                  start. Exits 1 if a check fails. Requires python3.
 #   self-install   Symlink this script into $CLAUDE_SEC_BIN_DIR so it's
 #                  available as `claude-sec` on $PATH. The script
 #                  stays in the cloned repo; updates flow through it.
@@ -192,6 +197,9 @@ ${C_BOLD}SUBCOMMANDS${C_RESET}
                    installed version; the changes are shown before you confirm.
                    ${C_DIM}update --branch${C_RESET} follows the current branch instead (unverified).
     ${C_GREEN}version${C_RESET}        Show the release or commit of this checkout.
+    ${C_GREEN}doctor${C_RESET}         Check the configuration in effect for this project (read-only):
+                   floor values, overrides that weaken it, installed files, deny
+                   list mirror, a live hook test and the sandbox. Exits 1 on failure.
     ${C_GREEN}self-install${C_RESET}   Symlink this script into ${C_DIM}BIN_DIR${C_RESET} so 'claude-sec'
                    works from any directory. Does ${C_BOLD}not${C_RESET} clone or move
                    the repo; you keep it wherever you cloned it.
@@ -1761,6 +1769,321 @@ cmd_version() {
     fi
 }
 
+# ---------- doctor ----------
+#
+# `doctor`: read-only check of the configuration that is in effect for
+#           the project in the current directory. Every line is ok,
+#           warn or FAIL; the exit code is 1 if any check failed.
+
+DOCTOR_FAILS=0
+DOCTOR_WARNS=0
+_d_ok()   { printf '%s   %sok%s    %s\n'   "$TAG" "$C_GREEN"  "$C_RESET" "$*"; }
+_d_warn() { printf '%s   %swarn%s  %s\n'   "$TAG" "$C_YELLOW" "$C_RESET" "$*"; DOCTOR_WARNS=$((DOCTOR_WARNS + 1)); }
+_d_fail() { printf '%s   %sFAIL%s  %s\n'   "$TAG" "$C_RED"    "$C_RESET" "$*"; DOCTOR_FAILS=$((DOCTOR_FAILS + 1)); }
+
+# Helper: print the lines of $1 ("ok|...", "warn|...", "fail|...")
+# through the matching reporter.
+_d_lines() {
+    local level msg
+    while IFS='|' read -r level msg; do
+        case "$level" in
+            ok)   _d_ok "$msg" ;;
+            warn) _d_warn "$msg" ;;
+            fail) _d_fail "$msg" ;;
+        esac
+    done <<EOF
+$1
+EOF
+}
+
+cmd_doctor() {
+    local claude_dir="$PWD/$DEST_NAME"
+    local dest_settings="$claude_dir/settings.json"
+    local floor_settings="$SCRIPT_DIR/$TEMPLATE_NAME/settings.json"
+    local features_dir="$SCRIPT_DIR/$TEMPLATE_NAME/$FEATURES_REL"
+    local deny_file="$claude_dir/hardening/deny-workspace-paths.txt"
+
+    [ -f "$dest_settings" ] || \
+        die "no $DEST_NAME/settings.json found in current directory, run 'claude-sec .' first"
+    command -v python3 >/dev/null 2>&1 || \
+        die "python3 is required for 'doctor' but was not found on PATH"
+
+    local have tag out
+    info "${C_BOLD}tools${C_RESET}"
+    have="$(claude_version)"
+    if [ -z "$have" ]; then
+        _d_warn "Claude Code version could not be detected (needs >= $FLOOR_MIN_CLAUDE_VERSION)"
+    elif version_ge "$have" "$FLOOR_MIN_CLAUDE_VERSION"; then
+        _d_ok "Claude Code $have"
+    else
+        _d_fail "Claude Code $have is older than $FLOOR_MIN_CLAUDE_VERSION"
+    fi
+    _d_ok "python3 at $(command -v python3)"
+    if [ -d "$SCRIPT_DIR/.git" ] && command -v git >/dev/null 2>&1; then
+        tag="$(_latest_release HEAD)"
+        if [ -z "$tag" ]; then
+            _d_warn "claude-sec checkout is at commit $(_git rev-parse --short HEAD), not a release"
+        elif command -v ssh-keygen >/dev/null 2>&1 && \
+             _verify_tag "$tag" "$SCRIPT_DIR/$SIGNERS_NAME"; then
+            _d_ok "claude-sec $tag, signed by a key in $SIGNERS_NAME"
+        else
+            _d_warn "claude-sec $tag: the tag signature does not match $SIGNERS_NAME"
+        fi
+    fi
+
+    info "${C_BOLD}settings${C_RESET}"
+    out="$(python3 - "$dest_settings" "$floor_settings" "$claude_dir/settings.local.json" \
+            "$HOME/.claude/settings.json" "${MANAGED_SETTINGS_FILES[@]}" <<'PYEOF'
+import json, sys
+
+project_path, floor_path, local_path, user_path = sys.argv[1:5]
+managed_paths = sys.argv[5:]
+
+def load(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f), None
+    except FileNotFoundError:
+        return None, None
+    except Exception as e:
+        return None, str(e)
+
+project, err = load(project_path)
+if project is None or not isinstance(project, dict):
+    print(f"fail|.claude/settings.json cannot be read: {err}")
+    sys.exit(0)
+floor, _ = load(floor_path)
+if not isinstance(floor, dict):
+    print(f"fail|the security floor template {floor_path} cannot be read")
+    sys.exit(0)
+
+def missing(target, ref, where, out):
+    """Floor values that the settings do not hold."""
+    if isinstance(ref, dict):
+        if not isinstance(target, dict):
+            out.append(f"{where} is not an object")
+            return
+        for k, v in ref.items():
+            name = f"{where}.{k}" if where else k
+            if k not in target:
+                if v not in ([], {}):
+                    out.append(f"{name} is missing")
+                continue
+            missing(target[k], v, name, out)
+    elif isinstance(ref, list):
+        if not isinstance(target, list):
+            out.append(f"{where} is not an array")
+            return
+        for item in ref:
+            if isinstance(item, dict) and "matcher" in item:
+                hooks = [h for g in target if isinstance(g, dict)
+                         and g.get("matcher") == item["matcher"] for h in g.get("hooks") or []]
+                for h in item.get("hooks") or []:
+                    if h not in hooks:
+                        out.append(f"{where}: the floor hook for matcher {item['matcher']!r} is missing or changed")
+            elif item not in target:
+                out.append(f"{where} lacks {json.dumps(item)}")
+    elif target != ref:
+        out.append(f"{where} is {json.dumps(target)}, the floor sets {json.dumps(ref)}")
+
+problems = []
+missing(project, floor, "", problems)
+if problems:
+    for p in problems:
+        print(f"fail|.claude/settings.json: {p}")
+else:
+    print("ok|.claude/settings.json holds every value of the security floor")
+
+def scalars(node, where=""):
+    if isinstance(node, dict):
+        for k, v in node.items():
+            yield from scalars(v, f"{where}.{k}" if where else k)
+    elif not isinstance(node, list):
+        yield where, node
+
+def get(node, dotted):
+    for part in dotted.split("."):
+        if not isinstance(node, dict) or part not in node:
+            return None
+        node = node[part]
+    return node
+
+floor_scalars = dict(scalars(floor))
+
+def weakening(name, settings, can_override_floor):
+    found = []
+    if can_override_floor:
+        for key, value in scalars(settings):
+            if key in floor_scalars and floor_scalars[key] != value:
+                found.append(f"sets {key} to {json.dumps(value)} (floor: {json.dumps(floor_scalars[key])})")
+    if get(settings, "disableAllHooks") is True:
+        found.append("sets disableAllHooks, which turns off the file-access hook")
+    if (get(settings, "permissions.defaultMode") == "bypassPermissions"
+            and not any("permissions.defaultMode" in f for f in found)):
+        found.append("sets permissions.defaultMode to bypassPermissions")
+    if get(settings, "enableAllProjectMcpServers") is True:
+        found.append("sets enableAllProjectMcpServers, so project MCP servers start without asking")
+    for rule in (get(settings, "permissions.allow") or []):
+        if rule in ("WebFetch", "WebSearch", "Bash", "Read", "Edit", "Write") or rule.endswith("(*)"):
+            found.append(f"allows {json.dumps(rule)} in permissions.allow")
+    return found
+
+sources = [(".claude/settings.json", project_path, False),
+           (".claude/settings.local.json", local_path, True),
+           ("~/.claude/settings.json", user_path, False)]
+sources += [(p, p, True) for p in managed_paths]
+for label, path, overrides in sources:
+    data, err = load(path)
+    if err:
+        print(f"warn|{label} cannot be read: {err}")
+        continue
+    if not isinstance(data, dict):
+        continue
+    found = weakening(label, data, overrides)
+    if found:
+        for f in found:
+            print(f"fail|{label} {f}")
+    else:
+        print(f"ok|{label} does not weaken the floor")
+PYEOF
+)"
+    _d_lines "$out"
+
+    info "${C_BOLD}installed files${C_RESET}"
+    local rel differs=""
+    for rel in hardening/check-file-access.py hardening/check-file-access.sh \
+               hardening/check-session-start.sh \
+               skills/claude-sec-fill-deny-paths/SKILL.md \
+               skills/claude-sec-generate-security-guidance/SKILL.md; do
+        if [ ! -f "$claude_dir/$rel" ]; then
+            _d_fail "$DEST_NAME/$rel is missing (run 'claude-sec .')"
+        elif ! cmp -s "$claude_dir/$rel" "$SCRIPT_DIR/$TEMPLATE_NAME/$rel"; then
+            differs="$differs $DEST_NAME/$rel"
+        fi
+    done
+    if [ -n "$differs" ]; then
+        _d_warn "differ from this claude-sec version (older install or changed by hand; run 'claude-sec .'):"
+        for rel in $differs; do
+            printf '%s            %s\n' "$TAG" "$rel"
+        done
+    else
+        _d_ok "hook scripts and skills match this claude-sec version"
+    fi
+
+    info "${C_BOLD}deny list${C_RESET}"
+    if [ ! -f "$deny_file" ]; then
+        _d_fail "$DEST_NAME/hardening/deny-workspace-paths.txt is missing (the hook denies every call)"
+    else
+        local tmp stats total added_read added_write added_perm
+        tmp="$(mktemp)"
+        cp "$dest_settings" "$tmp"
+        if stats="$(_update_paths_apply "$deny_file" "$tmp" "$PWD" 2>/dev/null)"; then
+            read -r total added_read added_write added_perm <<EOF
+$stats
+EOF
+            if [ "${total:-0}" -eq 0 ]; then
+                _d_warn "no active rules (run 'claude-sec scan')"
+            elif [ "$added_read$added_write$added_perm" = 000 ]; then
+                _d_ok "$total rule(s), all mirrored into sandbox.filesystem and permissions.deny"
+            else
+                _d_warn "$total rule(s), not all mirrored into settings.json (run 'claude-sec update-paths')"
+            fi
+        else
+            _d_fail "has entries update-paths refuses (run 'claude-sec update-paths' to see them)"
+        fi
+        rm -f "$tmp"
+    fi
+
+    info "${C_BOLD}file-access hook${C_RESET}"
+    _doctor_hook "$claude_dir"
+
+    info "${C_BOLD}sandbox${C_RESET}"
+    _doctor_sandbox
+
+    info "${C_BOLD}state${C_RESET}"
+    _d_ok "network mode: $(_network_mode "$dest_settings")"
+    local feature_file state on=""
+    for feature_file in "$features_dir"/*.json; do
+        [ -f "$feature_file" ] || continue
+        state="$(_feature_state state "$feature_file" 2>/dev/null)" || state="unknown"
+        case "$state" in
+            on) on="$on $(_feature_name "$feature_file")" ;;
+            partial) _d_warn "feature $(_feature_name "$feature_file") is partial (see 'claude-sec configure status')" ;;
+        esac
+    done
+    _d_ok "features on:${on:- none}"
+    [ -f "$PWD/$DENY_PROPOSAL_NAME" ] && \
+        _d_warn "$DENY_PROPOSAL_NAME waits for review (run 'claude-sec scan')"
+    [ -f "$PWD/$GUIDANCE_NAME" ] && \
+        _d_warn "$GUIDANCE_NAME draft waits for review (run 'claude-sec guidance')"
+
+    printf '\n'
+    if [ "$DOCTOR_FAILS" -gt 0 ]; then
+        printf '%s %s%d check(s) failed%s, %d warning(s)\n' "$TAG" "$C_RED" "$DOCTOR_FAILS" "$C_RESET" "$DOCTOR_WARNS"
+        exit 1
+    fi
+    ok "no failed checks, $DOCTOR_WARNS warning(s)"
+}
+
+# Helper: feed the installed hook a few synthetic tool calls and check
+# its decisions.
+_doctor_hook() {
+    local claude_dir="$1" wrapper="$1/hardening/check-file-access.sh"
+    if [ ! -f "$wrapper" ]; then
+        _d_fail "$DEST_NAME/hardening/check-file-access.sh is missing"
+        return
+    fi
+    local first_rule probe
+    # First relative rule of the deny list, if any.
+    first_rule="$(grep -E '^[^[:space:]#/~]' "$claude_dir/hardening/deny-workspace-paths.txt" 2>/dev/null | head -n 1 || true)"
+    probe="$PWD/claude-sec-doctor-probe-$$"
+    local tool path want got name
+    while IFS='|' read -r name tool path want; do
+        [ -n "$name" ] || continue
+        got="$(printf '{"tool_name":"%s","tool_input":{"file_path":"%s"},"cwd":"%s"}' \
+                  "$tool" "$path" "$PWD" | bash "$wrapper" 2>/dev/null)"
+        if [ -n "$got" ]; then got=deny; else got=allow; fi
+        if [ "$got" = "$want" ]; then
+            _d_ok "$name: $got"
+        else
+            _d_fail "$name: expected $want, the hook answered $got"
+        fi
+    done <<EOF
+Write to .claude/settings.json|Write|$claude_dir/settings.json|deny
+Read outside the project|Read|/claude-sec-doctor-outside-$$|deny
+Read a file in the project|Read|$probe|allow
+${first_rule:+Read deny list entry $first_rule|Read|$PWD/${first_rule%/}|deny}
+EOF
+}
+
+# Helper: can the sandbox start on this host?
+_doctor_sandbox() {
+    case "$(uname -s)" in
+        Darwin)
+            if command -v sandbox-exec >/dev/null 2>&1; then
+                _d_ok "sandbox-exec is available"
+            else
+                _d_fail "sandbox-exec not found; the sandbox cannot start"
+            fi
+            ;;
+        Linux)
+            local missing=""
+            command -v bwrap >/dev/null 2>&1 || missing="$missing bubblewrap"
+            command -v socat >/dev/null 2>&1 || missing="$missing socat"
+            if [ -n "$missing" ]; then
+                _d_fail "missing:$missing; the sandbox cannot start (Claude Code refuses to run Bash)"
+            elif bwrap --ro-bind / / --dev /dev true >/dev/null 2>&1; then
+                _d_ok "bubblewrap can create a sandbox"
+            else
+                _d_fail "bubblewrap is installed but cannot create a sandbox (unprivileged user namespaces may be blocked, e.g. kernel.apparmor_restrict_unprivileged_userns)"
+            fi
+            ;;
+        *)
+            _d_warn "unsupported platform $(uname -s); the sandbox was not checked"
+            ;;
+    esac
+}
+
 # `self-install` — symlink this script into BIN_DIR
 cmd_self_install() {
     mkdir -p "$BIN_DIR"
@@ -1802,6 +2125,7 @@ main() {
         guidance)         cmd_guidance "$@" ;;
         update)           cmd_update "$@" ;;
         version)          cmd_version "$@" ;;
+        doctor)           cmd_doctor "$@" ;;
         self-install)     cmd_self_install "$@" ;;
         help|-h|--help)   usage ;;
         *)
