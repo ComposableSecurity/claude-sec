@@ -19,10 +19,12 @@ does four things:
    plugin (via `claude-sec configure`) so Claude Code automatically
    reviews code changes for security issues as they are made.
 4. Ships two skills:
-   - **`claude-sec-fill-deny-paths`** — scans the project for
-     credential- and secret-shaped files and writes them to
-     `deny-workspace-paths.txt`. One-shot; the moment it writes the
-     first rule, the file-access hook seals `.claude/`.
+   - **`claude-sec-fill-deny-paths`** — looks through the project
+     for credential- and secret-shaped files and proposes them in
+     `claude-sec-deny-proposal.txt` at the project root. You add
+     them to `deny-workspace-paths.txt` with `claude-sec scan`; the
+     agent itself can never write the deny list. It can run again
+     whenever new sensitive files appear.
    - **`claude-sec-generate-security-guidance`** — drafts a
      project-tailored `claude-security-guidance.md` by reading the
      project's own docs and running a stack / industry interview
@@ -56,7 +58,7 @@ cd ~/some-project
 claude-sec .                               # drop the security floor into ./.claude, optionally configure additional layers,
                                            # and scan for secret files (claude-sec scan) before the first session
 # then open Claude Code in this project; optionally run:
-#   /claude-sec-fill-deny-paths               (AI scan, only while the deny list is still empty)
+#   /claude-sec-fill-deny-paths               (AI scan; proposes entries, add them with claude-sec scan)
 #   /claude-sec-generate-security-guidance    (only if you enabled the plugin)
 # after editing the deny list by hand, back in your terminal:
 claude-sec update-paths                    # mirror the deny list into sandbox.filesystem and permissions.deny
@@ -103,8 +105,7 @@ upgrades it in place instead of replacing it:
    not ship, such as `settings.local.json`, other skills or
    worktrees, are left alone.
 3. `deny-workspace-paths.txt` and `allow-paths.txt` are put back as
-   they were, so the project's policy is not reset (and the one-shot
-   write window of the deny list stays closed).
+   they were, so the project's policy is not reset.
 4. The previous `settings.json` is merged into the new security
    floor: every key the floor sets gets the floor value, arrays such
    as `permissions.deny` and `sandbox.filesystem.denyRead` keep the
@@ -125,7 +126,7 @@ with `.claude/`. Upgrading needs `python3`.
 | `claude-sec configure status` | Lists every optional feature as `on`, `off` or `partial` (some of its settings are missing or a hook entry was changed by hand). Changes nothing. |
 | `claude-sec configure enable <feature>` / `disable <feature>` | Enables or disables one feature, named after its snippet file without the number (for example `home-credentials`). `disable` removes only what the snippet adds (see [Step 1](#step-1--claude-sec-configure)). |
 | `claude-sec guidance` | Shows the `claude-security-guidance.md` draft at the project root (written by the guidance skill) and, after you confirm it, installs it as `./.claude/claude-security-guidance.md`, where the security-guidance plugin reads it. If you do not confirm, the installed file stays as it was (an empty file if there was none). Either way both guidance files the plugin reads (`claude-security-guidance.md` and `claude-security-guidance.local.md` in `./.claude/`) exist and are added to `sandbox.filesystem.denyWrite`. See [Step 4](#step-4--claude-sec-generate-security-guidance-and-claude-sec-guidance-optional). Requires `python3`. |
-| `claude-sec scan` | Deterministic scan of the project for credential-shaped files and directories (`.env` and `.env.*` except templates such as `.env.example`, `*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.jks`, `*.keystore`, `*.kdbx`, SSH private keys, `.netrc`, `.npmrc`, `.pypirc`, `.htpasswd`, `.git-credentials`, `*.tfstate`, `credentials*.json`, `service-account*.json`, `*.ovpn`, and `secrets/`, `.secrets/`, `private_keys/` directories). Skips `.git`, `.claude`, `node_modules` and virtualenvs. Lists only paths the deny list does not cover yet, appends them to `./.claude/hardening/deny-workspace-paths.txt` after you confirm, then runs `update-paths`. Re-run it when new secret files appear. Requires `python3`. |
+| `claude-sec scan` | Deterministic scan of the project for credential-shaped files and directories (`.env` and `.env.*` except templates such as `.env.example`, `*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.jks`, `*.keystore`, `*.kdbx`, SSH private keys, `.netrc`, `.npmrc`, `.pypirc`, `.htpasswd`, `.git-credentials`, `*.tfstate`, `credentials*.json`, `service-account*.json`, `*.ovpn`, and `secrets/`, `.secrets/`, `private_keys/` directories). Skips `.git`, `.claude`, `node_modules` and virtualenvs. Also reads `claude-sec-deny-proposal.txt` at the project root if the deny-paths skill wrote one: its entries are listed as `[proposal]` next to the `[scan]` findings, and entries that are not relative paths inside the project, contain wildcards or use `..` are skipped with a warning. Lists only paths the deny list does not cover yet, appends them to `./.claude/hardening/deny-workspace-paths.txt` after you confirm, deletes the proposal file whatever the answer, then runs `update-paths`. Refuses a proposal file that is a symlink. Re-run it when new secret files appear. Requires `python3`. |
 | `claude-sec network [status\|lock\|ask\|allowlist]` | Shows or switches the network mode of sandboxed commands by adding or removing only the `"*"` entry of `sandbox.network.deniedDomains`. `allowlist` requires `sandbox.network.strictAllowlist: true` in user or managed settings and refuses otherwise. See [Network modes](#network-modes). Requires `python3`. |
 | `claude-sec update-paths` | Checks every active rule (no wildcards, no `..` leaving the project; it stops without changes otherwise), then mirrors every active rule from `./.claude/hardening/deny-workspace-paths.txt` (normalized, plus the real path of entries that go through a symlink) into `sandbox.filesystem.denyRead` and `sandbox.filesystem.denyWrite`, and as `Read(...)` / `Edit(...)` rules into `permissions.deny`, in `./.claude/settings.json`. Set-style merge: adds missing rules, never removes existing entries (so user-added external paths like `~/.ssh/` survive re-runs). Idempotent. Requires `python3`. |
 | `claude-sec update` | Moves the cloned repo to the newest release tag after checking its signature against `release-signers` of the installed version, showing the changes and asking (see above). `--branch` fast-forwards the current branch instead, unverified. Requires `git` and `ssh-keygen`. |
@@ -161,10 +162,9 @@ file names anywhere in the project (see
 `claude-sec scan`, a deterministic scan that fills
 `deny-workspace-paths.txt` after you confirm the list and mirrors
 it into the sandbox. The deny-paths skill (Step 2) is an optional
-extra for files a name-based scan cannot recognise; it only runs
-while the deny list is still empty, so after a scan you extend the
-list by hand (then `claude-sec update-paths`) or with another
-`claude-sec scan`.
+extra for files a name-based scan cannot recognise. It only
+proposes entries; `claude-sec scan` adds the ones you confirm. You
+can also extend the list by hand (then `claude-sec update-paths`).
 
 ### Step 1 — `claude-sec configure`
 
@@ -222,31 +222,30 @@ If any step fails, the previous `settings.json` is restored.
 Open Claude Code in the project and run the
 `/claude-sec-fill-deny-paths` skill. It will:
 
-1. Refuse with a clear message if
-   `.claude/hardening/deny-workspace-paths.txt` already has any
-   active rules. (Re-running requires clearing the file from
-   outside Claude Code; to add newly created secret files, use
-   `claude-sec scan` instead.)
+1. Read the current deny list, so it does not propose paths that
+   are already covered.
 2. Walk the workspace for credential- and secret-shaped files
    (`.env`, `.env.*`, `secrets/`, `*.pem`, cloud-creds JSON,
-   SSH/PGP keys, DB dumps, anything in `.gitignore` that looks
-   credential-shaped, …) and present a candidate list.
+   SSH/PGP keys, DB dumps, configuration that is likely to hold
+   credentials, anything in `.gitignore` that looks
+   credential-shaped, …) and present a candidate list. It judges
+   by name and location and does not open the files.
 3. Ask you to keep / remove / add entries.
-4. Write the confirmed list to
-   `.claude/hardening/deny-workspace-paths.txt` in a single edit,
-   as concrete paths (no wildcards, no `..`; see
-   [Step 3](#step-3--claude-sec-update-paths)).
-5. Tell you to run `claude-sec update-paths` to mirror those
-   paths into `sandbox.filesystem.denyRead`/`denyWrite` and to
-   add **external** sensitive paths (`~/.ssh/`,
-   `~/.aws/credentials`, registry tokens, …) to `denyRead`.
+4. Write the confirmed list to `claude-sec-deny-proposal.txt` at
+   the project root, as concrete relative paths (no wildcards, no
+   `..`), replacing an earlier proposal.
+5. Tell you that the entries are not in force yet and that the
+   next step is to run `claude-sec scan` in a terminal.
 
-The skill is **one-shot by design**: the moment it writes the
-first rule, the file-access hook locks
-`deny-workspace-paths.txt` (and the rest of `.claude/`) from
-Claude Code's file tools. To re-run, clear every active rule from
-`.claude/hardening/deny-workspace-paths.txt` from outside Claude
-Code.
+`claude-sec scan` then lists the proposal next to its own findings,
+adds what you confirm to `.claude/hardening/deny-workspace-paths.txt`,
+deletes the proposal file and runs `update-paths`. The agent never
+writes the deny list: the file-access hook keeps it read-only for
+Claude Code's file tools, and the sandbox keeps `.claude/hardening`
+read-only for `Bash`. The proposal file is outside `.claude/`, so
+anything in the project could change it; `scan` therefore shows
+every entry before you confirm, and an entry can only add a path to
+the deny list. The skill can be run again at any time.
 
 ### Step 3 — `claude-sec update-paths`
 
@@ -680,7 +679,9 @@ This section documents every parameter used in `.claude/settings.json`.
   1. **Deny-list populated?** If
      `.claude/hardening/deny-workspace-paths.txt` has no active
      rules yet, asks Claude to greet the user and recommend
-     `/claude-sec-fill-deny-paths`.
+     `claude-sec scan` (or `/claude-sec-fill-deny-paths`). If
+     `claude-sec-deny-proposal.txt` is at the project root, asks
+     Claude to tell the user to add it with `claude-sec scan`.
   2. **Security guidance installed (when the plugin is on)?**
      If the `security-guidance@claude-plugins-official` plugin is
      enabled in `.claude/settings.json`:

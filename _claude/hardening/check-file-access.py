@@ -16,10 +16,11 @@ Policy order:
        (implicit protection of the hardening config itself).
        *Exceptions:*
          a) `deny-workspace-paths.txt` is always **readable** (so
-            the agent can inspect the deny list it is subject to)
-            and is **writable** while it has no active rules yet
-            (the one-shot first-time-setup window). The first rule
-            written closes the write exception; reads remain.
+            the agent can inspect the deny list it is subject to).
+            It is **never writable** from Claude Code's file tools:
+            the claude-sec-fill-deny-paths skill writes proposals to
+            claude-sec-deny-proposal.txt at the project root, and
+            `claude-sec scan` adds them after the user confirms.
          b) `settings.json` is always **readable** (so the agent
             can inspect the active feature toggles, sandbox
             config, etc.). It is **never writable** from Claude
@@ -51,10 +52,8 @@ writes to it are still denied.
 The implicit `.claude/` deny is the system-level lock on the
 hardening config. Reads of `deny-workspace-paths.txt` and
 `settings.json` are always permitted; everything else in
-`.claude/` is fully sealed for Claude Code's file tools. The only
-write the agent ever gets to perform inside `.claude/` is the
-first-time population of `deny-workspace-paths.txt` while it is
-empty.
+`.claude/` is fully sealed for Claude Code's file tools. The agent
+cannot write anything inside `.claude/`.
 
 Exit 0 with no output on allow. Emit a PreToolUse deny JSON object and
 exit 0 on deny (Claude Code reads the decision from stdout).
@@ -357,11 +356,9 @@ def main() -> int:
         return 0
 
     # 3. Implicit deny on .claude/ — the hardening config itself is
-    #    not editable. Two narrow read exceptions plus one narrow
-    #    write exception:
-    #      - deny-workspace-paths.txt is always readable and is
-    #        writable while it has no active rules yet (the one-shot
-    #        first-time-setup window);
+    #    not editable. Two narrow read exceptions, no write exception:
+    #      - deny-workspace-paths.txt is always readable, never
+    #        writable;
     #      - settings.json is always readable, never writable.
     if target_in_claude:
         target_norm = _norm_for_compare(target)
@@ -375,25 +372,21 @@ def main() -> int:
         target_is_settings_file = target_norm == settings_file_norm
         is_read_tool = tool_name in ALLOW_PATHS_TOOLS
 
-        allowed_by_exception = False
-        if is_read_tool and (target_is_deny_file or target_is_settings_file):
-            allowed_by_exception = True
-        elif target_is_deny_file and not deny_entries:
-            # Write-shaped tool on deny-workspace-paths.txt while
-            # the file has no active rules — one-shot setup window.
-            allowed_by_exception = True
+        allowed_by_exception = is_read_tool and (
+            target_is_deny_file or target_is_settings_file
+        )
 
         if not allowed_by_exception:
             if target_is_deny_file:
-                # Write attempt on deny-workspace-paths.txt after the
-                # one-shot window has closed.
+                # Write attempt on deny-workspace-paths.txt (never
+                # writable).
                 _deny(
                     f"{tool_name} denied: target is "
-                    f"{DENY_PATHS_FILE.name} but the file already has "
-                    f"active rules. This file is writable only while "
-                    f"it has no active rules (reads are always "
-                    f"allowed). Clear the file from outside Claude "
-                    f"Code to re-open the one-shot write window."
+                    f"{DENY_PATHS_FILE.name}. The deny list is readable "
+                    f"but never writable from inside Claude Code. Write "
+                    f"proposed entries to claude-sec-deny-proposal.txt "
+                    f"at the project root; the user adds them with "
+                    f"`claude-sec scan` in a terminal."
                 )
             elif target_is_settings_file:
                 # Write attempt on settings.json (never writable).
@@ -411,9 +404,8 @@ def main() -> int:
                     f"{tool_name} denied: target is inside .claude/ "
                     f"(target={target}). The hardening config is "
                     f"implicitly protected. Only "
-                    f"{DENY_PATHS_FILE.name} (read always, write "
-                    f"while empty) and {SETTINGS_FILE.name} (read "
-                    f"only) are reachable from Claude Code's file "
+                    f"{DENY_PATHS_FILE.name} and {SETTINGS_FILE.name} "
+                    f"(read only) are reachable from Claude Code's file "
                     f"tools; every other .claude/ file is fully "
                     f"sealed."
                 )

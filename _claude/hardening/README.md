@@ -65,9 +65,8 @@ being searched; it never moves the workspace root.
    (implicit protection of the hardening config).
    *Exceptions:*
    - `deny-workspace-paths.txt` is **always readable** (so the
-     agent can inspect the deny list it is subject to) and is
-     **writable while it has no active rules yet** (the one-shot
-     first-time-setup window).
+     agent can inspect the deny list it is subject to) but is
+     **never writable** from Claude Code's file tools.
    - `settings.json` is **always readable** (so the agent can
      inspect the active feature toggles and sandbox config) but
      is **never writable** from Claude Code's file tools.
@@ -127,19 +126,19 @@ is a much smaller concession than re-opening it for writes.
 The implicit `.claude/` deny at step 3 protects the hardening
 config from the agent — Claude's built-in file tools cannot edit
 `allow-paths.txt`, the hook scripts, the skills, or anything else
-under `.claude/`. There are two narrow exceptions, split by file:
+under `.claude/`. There are two narrow read exceptions, split by
+file, and no write exception:
 
-**`deny-workspace-paths.txt`** — read/write asymmetric:
+**`deny-workspace-paths.txt`** — read-only from inside Claude Code:
 
-- **Reads are always allowed**, regardless of whether the file
-  has rules. The agent needs to be able to inspect the deny list
-  it is subject to (and the `claude-sec-fill-deny-paths` skill's
-  precondition check depends on this).
-- **Writes are only allowed while the file has no active rules**
-  (only blank lines and `#` comments). This lets the
-  `claude-sec-fill-deny-paths` skill populate the deny list on a
-  fresh project, and locks the file to writes the moment the
-  first rule is added.
+- **Reads are always allowed.** The agent needs to be able to
+  inspect the deny list it is subject to (the
+  `claude-sec-fill-deny-paths` skill reads it so it does not
+  propose paths that are already covered).
+- **Writes are never allowed.** The skill writes its proposals to
+  `claude-sec-deny-proposal.txt` at the project root, and
+  `claude-sec scan` adds the entries the user confirms in a
+  terminal. The user can also edit the file outside Claude Code.
 
 **`settings.json`** — read-only from inside Claude Code:
 
@@ -167,11 +166,6 @@ settings files and `.claude/hooks`, `.claude/skills`,
 `.claude/agents` and `.claude/commands` from sandboxed writes on
 its own, but not `.claude/hardening/`, which is why the entry is
 needed. Sandboxed commands can still read this directory.
-
-To re-open `deny-workspace-paths.txt` for writing later, clear the
-file from outside Claude Code (remove every active rule). Don't do
-this casually — once the file is empty, the agent can rewrite the
-workspace deny list at will until it adds at least one rule again.
 
 ## Adding allow paths
 

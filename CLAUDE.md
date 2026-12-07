@@ -25,10 +25,11 @@ The hardening scope is:
   prompt, MCP audit prompt, home credential stores)
 - `_claude/hardening/features/README.md` (feature-file format +
   merge semantics)
-- `_claude/skills/claude-sec-fill-deny-paths/SKILL.md` (scans
-  the workspace for credential-shaped files and populates
-  `deny-workspace-paths.txt`; one-shot, gated on the file being
-  empty)
+- `_claude/skills/claude-sec-fill-deny-paths/SKILL.md` (looks
+  for credential-shaped files and writes the agreed list to
+  `claude-sec-deny-proposal.txt` at the project root;
+  `claude-sec scan` adds it to `deny-workspace-paths.txt` after the
+  user confirms)
 - `_claude/skills/claude-sec-generate-security-guidance/SKILL.md`
   (drafts `claude-security-guidance.md` at the project root; gated
   on the `security-guidance` plugin being enabled)
@@ -93,11 +94,10 @@ exact decision order:
    hardening config itself). **Exceptions:**
    - `deny-workspace-paths.txt` is **always readable** (so the
      agent can inspect the deny list it is subject to) and is
-     **writable while it has no active rules yet** (the one-shot
-     first-time-setup window that lets the
-     `claude-sec-fill-deny-paths` skill populate the deny list).
-     The first rule written closes the **write** exception;
-     reads remain allowed.
+     **never writable** from inside Claude Code. The
+     `claude-sec-fill-deny-paths` skill writes proposals to
+     `claude-sec-deny-proposal.txt` at the project root instead,
+     and `claude-sec scan` adds the entries the user confirms.
    - `settings.json` is **always readable** (so the agent can
      inspect feature toggles, sandbox config, etc.) and is
      **never writable** from inside Claude Code. Settings are
@@ -117,16 +117,16 @@ Do not reorder, soften, or short-circuit these steps. In particular:
 - Do not widen the step-3 exceptions beyond the two named
   files. `deny-workspace-paths.txt` and `settings.json` are the
   only entries in `.claude/` reachable from Claude Code's file
-  tools. Every other `.claude/` file must remain **unreadable
-  AND unwritable** at all times — the agent uses `Bash` (or
-  the user edits them manually) for those.
+  tools, and only for reading. Every other `.claude/` file must
+  remain **unreadable AND unwritable** at all times — the agent
+  uses `Bash` (or the user edits them manually) for those. Do not
+  add a write exception for any `.claude/` file.
 - Do not change the gating conditions:
-  - `deny-workspace-paths.txt` — reads always allowed; writes
-    allowed exclusively when the file has zero active (non-blank,
-    non-`#`-comment) rules. Any rule closes the write window.
-    Re-opening writes requires clearing the file from outside
-    Claude Code. Never restrict reads, never widen writes past
-    the empty-file condition.
+  - `deny-workspace-paths.txt` — reads always allowed; **never**
+    writable. Never restrict reads. Entries reach the file only
+    through `claude-sec scan` (after the user confirms, including
+    the skill's proposal) or the user's own edits outside Claude
+    Code.
   - `settings.json` — reads always allowed; **never** writable.
     Do not add a write exception. Settings flow through
     `claude-sec configure` / `claude-sec update-paths` or
@@ -234,6 +234,12 @@ more than one hard link.
   - `claude-sec scan` only appends entries to
     `deny-workspace-paths.txt` after the user confirms the list, and
     then runs `claude-sec update-paths`. It never removes entries.
+    Entries from `claude-sec-deny-proposal.txt` must be shown
+    marked as proposals, checked like `update-paths` checks the
+    deny list (relative paths inside the project only, no
+    wildcards, no `..`) and never added without the confirmation;
+    the proposal file is deleted after it was read, and a symlinked
+    proposal file is refused.
   - Apart from those entries, the template default and the
     home-credential-stores feature snippet (applied, and removed
     again on disable, by `claude-sec configure`),

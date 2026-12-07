@@ -1,42 +1,31 @@
 ---
 name: claude-sec-fill-deny-paths
-description: Scans this project's workspace for credential- and secret-shaped files and populates `.claude/hardening/deny-workspace-paths.txt` with the agreed list, so Claude Code's file tools cannot touch them afterwards. Run this skill once on a fresh project, after `claude-sec .` has installed the hardening template and before any other significant work. The skill can ONLY run when `deny-workspace-paths.txt` has no active rules yet — if the file already has rules, the skill refuses and explains that the file must be cleared first. After the write, the file-access policy seals the `.claude/` directory from Claude Code's file tools. Trigger phrases include "fill deny paths", "scan for sensitive files", "populate the workspace deny list", "run the deny-paths skill", or any first-turn question on a fresh project about which files should be hidden from Claude.
+description: Looks through this project for credential- and secret-shaped files and, after the user agrees on the list, writes it as a proposal to `claude-sec-deny-proposal.txt` at the project root. The user then runs `claude-sec scan` in a terminal, which shows the proposal, adds the confirmed entries to `.claude/hardening/deny-workspace-paths.txt` and mirrors them into the sandbox. The skill never writes the deny list itself (the file-access hook does not allow it) and can be run again whenever new sensitive files appear. Trigger phrases include "fill deny paths", "scan for sensitive files", "populate the workspace deny list", "run the deny-paths skill", or any question about which files should be hidden from Claude.
 ---
 
-# claude-sec — fill `deny-workspace-paths.txt`
+# claude-sec — propose entries for `deny-workspace-paths.txt`
 
 This skill identifies credential- and secret-shaped files in this
-project and writes them to `.claude/hardening/deny-workspace-paths.txt`
-so Claude Code's file tools cannot read or modify them.
+project and proposes them for `.claude/hardening/deny-workspace-paths.txt`,
+so Claude Code's file tools and sandboxed commands cannot touch them
+once the user has added them.
 
-It is **one-shot**. The file-access hook only lets you write to
-`deny-workspace-paths.txt` while that file has **no active rules**.
-The first rule you write closes the window, and from that point on
-the entire `.claude/` directory is sealed from Claude Code's file
-tools.
+You only **propose**. The deny list is never writable from Claude
+Code: you write the agreed list to `claude-sec-deny-proposal.txt`
+at the project root, and the user reviews and adds it with
+`claude-sec scan` in a terminal. The skill can run any number of
+times; each run replaces the previous proposal.
 
-## Step 0 — Precondition check
+## Step 0 — Read the current deny list
 
-Read `.claude/hardening/deny-workspace-paths.txt` and count how
-many active lines it has (a line is "active" if it is non-blank
-and does not start with `#`).
+Read `.claude/hardening/deny-workspace-paths.txt` (reads are
+allowed) and note its active lines (non-blank, not starting with
+`#`). Do not propose paths that an existing entry already covers
+(the entry itself, or a directory entry above it).
 
-- If **at least one active rule exists**, **stop immediately**.
-  Tell the user, verbatim:
-
-  > "I can't run because `.claude/hardening/deny-workspace-paths.txt`
-  > already has at least one active rule. The file-access hook
-  > only allows me to write to that file while it has no rules.
-  > To re-run this skill, clear (or delete) every active rule
-  > from `.claude/hardening/deny-workspace-paths.txt` yourself
-  > (from outside Claude Code or from a Bash shell), then start
-  > a new session and ask me again. To add newly created secret
-  > files instead, run `claude-sec scan` in a terminal at the
-  > project root."
-
-  Do not proceed past this point.
-
-- If the file has only blank lines and `#` comments, continue.
+If `claude-sec-deny-proposal.txt` already exists at the project
+root, tell the user that a previous proposal has not been reviewed
+yet and that this run will replace it.
 
 ## Step 1 — Identify candidate sensitive files
 
@@ -51,14 +40,23 @@ Walk the workspace and collect candidate paths. Useful signals:
   `.gcp/`, `.azure/`, `service-account*.json`, `gha-creds-*.json`
 - **DB dumps / backups:** `*.sqlite`, `*.db`, `dump.sql`, `*.bak`
 - **Auth / session files:** `.netrc`, `cookies.txt`, `*.session`
+- **Configuration that is likely to hold credentials** by its name
+  or location, for example `config/production.yml`,
+  `settings/local.py` or `docker-compose.override.yml`
 - **Anything in `.gitignore` that looks credential-shaped** —
   cross-check with:
   ```
   git ls-files --others --ignored --exclude-standard
   ```
 
+Judge candidates by name, location and ignore rules. Do not open a
+candidate file to check whether it holds a secret: reading it would
+put the secret into this session.
+
 Tailor the search to what the project actually contains; don't
-propose entries for paths that aren't there.
+propose entries for paths that aren't there. `claude-sec scan`
+already finds common names on its own (`.env`, keys, `secrets/`,
+...), so focus on what a name-based scan would miss.
 
 ## Step 2 — Confirm with the user
 
@@ -69,70 +67,61 @@ directories (`secrets/` — blocks the whole subtree) vs files
 
 Note for the user: the entire `.claude/` directory is already
 implicitly protected by the file-access hook, so listing it here
-is optional. Mention this; don't push it.
+is not needed.
 
-## Step 3 — Write the file (one-shot)
+## Step 3 — Write the proposal
 
-Write the confirmed list to
-`.claude/hardening/deny-workspace-paths.txt` in a **single edit**
-using the `Edit` or `Write` tool. The file-access hook's
-one-shot exception allows this single write while the file has
-no active rules.
+Write the confirmed list to `claude-sec-deny-proposal.txt` at the
+project root (the directory that contains `.claude/`) with the
+`Write` tool, replacing any earlier proposal. Start the file with
+this comment, then one path per line:
+
+```
+# Proposed entries for .claude/hardening/deny-workspace-paths.txt,
+# written by the claude-sec-fill-deny-paths skill. Review and add
+# them with `claude-sec scan` in a terminal at the project root;
+# the command deletes this file afterwards.
+```
 
 Rules:
-- One path per line.
+- One path per line, relative to the project root.
 - Use directory entries (`secrets/`) for whole subtrees and file
   entries (`.env`) for individual files.
-- Preserve the existing header comments at the top of the file
-  (the usage notes). Append the rules below them.
-- Forward slashes only; no leading slash.
+- Forward slashes only; no leading slash, no `~`.
 - Concrete paths only, one line per file or directory you found.
   No wildcards or escapes (`*`, `?`, `[`, `]`, `{`, `}`, `!`,
   `\`) and no `..`: the hook compares paths literally, and
-  `claude-sec update-paths` refuses such entries. Name patterns
-  such as `*.pem` are already covered by `permissions.deny` in the
+  `claude-sec scan` refuses such entries. Name patterns such as
+  `*.pem` are already covered by `permissions.deny` in the
   settings floor.
 
-As soon as this write completes:
-- The file-access hook locks `deny-workspace-paths.txt` (you
-  cannot edit it again from this session).
-- The implicit `.claude/` deny was already active for every
-  other `.claude/` file and stays that way.
+If the user removed every candidate, do not write the file; tell
+the user that nothing was proposed, and skip to Step 5.
 
-## Step 4 — Tell the user about `claude-sec update-paths`
+## Step 4 — Tell the user to run `claude-sec scan`
 
-After the write, the workspace deny list covers Claude Code's
-own file tools. To also block Bash and any other sandboxed
-subprocess from reaching those same paths via the sandbox's
-filesystem layer, the user runs a follow-up command from a
-terminal at this project's root:
+The entries do not protect anything yet. Tell the user, verbatim:
 
-```
-claude-sec update-paths
-```
-
-Tell the user, verbatim:
-
-> "`.claude/hardening/deny-workspace-paths.txt` is filled and the
-> file is now locked. To extend the same protection to Bash and
-> other sandboxed subprocesses — and to optionally add
-> external-to-the-workspace sensitive paths like `~/.ssh/`,
-> `~/.aws/credentials`, etc. — RUN THIS FROM A TERMINAL in this
-> project's root:
+> "The proposed entries are in `claude-sec-deny-proposal.txt` at
+> the project root. They are **not** in force yet. Next step: RUN
+> THIS FROM A TERMINAL in this project's root:
 >
->     claude-sec update-paths
+>     claude-sec scan
 >
-> That command will mirror the workspace paths you just chose
-> into `sandbox.filesystem.denyRead` and
-> `sandbox.filesystem.denyWrite` in `.claude/settings.json` and
-> let you add external paths to `denyRead`."
+> It shows these entries together with what its own name-based scan
+> finds, asks you to confirm, adds them to
+> `.claude/hardening/deny-workspace-paths.txt`, mirrors the list
+> into `sandbox.filesystem` and `permissions.deny` in
+> `.claude/settings.json` (so Bash and its subprocesses are blocked
+> too), and deletes the proposal file. The new rules take effect
+> for my file tools right away and for the sandbox in the next
+> session."
 
 ## ⚠ Step 5 — Heads up: allowing specific paths is manual
 
 `.claude/hardening/allow-paths.txt` cannot be edited from inside
-Claude Code. It lives in `.claude/`, and the file-access hook's
-one-shot exception covers `deny-workspace-paths.txt` only — every
-other `.claude/` file is unwritable from Claude's file tools.
+Claude Code: every file under `.claude/` is unwritable from Claude's
+file tools.
 
 So the **last** thing you do — after the message in Step 4 and
 before stopping — is surface a clearly-marked warning to the user
@@ -164,20 +153,17 @@ unrelated work in this turn.
 
 ## Guardrails
 
-- Never write to `.claude/hardening/deny-workspace-paths.txt`
-  more than once per session. The one-shot window closes on the
-  first successful write.
-- Never modify any other file under `.claude/`. The
-  `Edit`/`Write` tools are blocked there anyway, but do not even
-  try `Bash` workarounds from this skill. Feature toggles live
-  in `claude-sec configure`; sandbox-filesystem entries live in
-  `claude-sec update-paths`.
-- Never add paths the user did not explicitly approve.
-  Suggestions are fine; silent additions are not.
-- Path-list lines use forward slashes, no leading slash, and
-  preserve the file's header comments.
+- Write only `claude-sec-deny-proposal.txt` at the project root.
+  Never write or try to write `.claude/hardening/deny-workspace-paths.txt`
+  or any other file under `.claude/`, with file tools or `Bash`.
+  Feature toggles live in `claude-sec configure`; the deny list
+  and sandbox-filesystem entries are changed by `claude-sec scan`
+  and `claude-sec update-paths`.
+- Never put paths in the proposal that the user did not explicitly
+  approve. Suggestions are fine; silent additions are not.
+- Do not read the contents of candidate files.
+- Always end with the `claude-sec scan` instruction from Step 4
+  when a proposal was written.
 - If the project genuinely has no sensitive files, propose a
   minimal default (e.g. `.env`, `.env.local`, `secrets/`) and ask
-  the user to confirm it — do not skip Step 3 just because the
-  scan came up empty. Writing at least one rule is what closes
-  the window and seals `.claude/`.
+  the user to confirm it.

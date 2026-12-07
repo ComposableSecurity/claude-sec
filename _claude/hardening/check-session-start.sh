@@ -4,6 +4,8 @@
 #
 #   1. Has the workspace deny list been populated?
 #      (deny-workspace-paths.txt must have at least one active rule)
+#      And is a claude-sec-deny-proposal.txt from the deny-paths skill
+#      waiting at the project root to be added with `claude-sec scan`?
 #
 #   2. Is the security-guidance plugin enabled, and
 #      a) is a claude-security-guidance.md draft waiting at the
@@ -35,6 +37,7 @@ PROJECT_ROOT="$(cd "$DIR/../.." 2>/dev/null && pwd || true)"
 GUIDANCE_FILE="$DIR/../claude-security-guidance.md"
 GUIDANCE_DRAFT="${PROJECT_ROOT:-..}/claude-security-guidance.md"
 GUIDANCE_DECLINED="$DIR/guidance-declined"
+DENY_PROPOSAL="${PROJECT_ROOT:-..}/claude-sec-deny-proposal.txt"
 
 # ---------- check 1: deny list ----------
 # True if deny-workspace-paths.txt has no active (non-blank,
@@ -43,6 +46,11 @@ deny_paths_empty=true
 if [ -f "$DENY_PATHS_FILE" ] \
    && grep -qE '^[^[:space:]#]' "$DENY_PATHS_FILE" 2>/dev/null; then
     deny_paths_empty=false
+fi
+# 1b: a proposal from the deny-paths skill waits for `claude-sec scan`.
+deny_proposal_pending=false
+if [ -f "$DENY_PROPOSAL" ]; then
+    deny_proposal_pending=true
 fi
 
 # ---------- check 2: security-guidance plugin / guidance file ----------
@@ -67,7 +75,7 @@ fi
 
 # If no check fires, stay silent.
 if [ "$deny_paths_empty" = false ] && [ "$guidance_missing" = false ] \
-   && [ "$guidance_pending" = false ]; then
+   && [ "$guidance_pending" = false ] && [ "$deny_proposal_pending" = false ]; then
     exit 0
 fi
 
@@ -105,12 +113,14 @@ mirrors the result into the sandbox):
 
     claude-sec scan
 
-or ask the agent to look for sensitive files with the skill:
+The agent can also look for sensitive files that a name-based
+scan misses, with the skill:
 
     /claude-sec-fill-deny-paths
 
-After the skill finishes, run claude-sec update-paths in a
-terminal to mirror the deny list into the sandbox.
+The skill only proposes entries (in claude-sec-deny-proposal.txt
+at the project root); claude-sec scan shows them and adds the
+ones you confirm.
 
 Optional layers (native workspace boundary, security-guidance
 plugin, Bash review prompt, MCP audit prompt, home credential
@@ -160,6 +170,21 @@ The command shows the draft, asks for confirmation and installs
 it. If you do not confirm, the installed guidance stays as it is.
 ================================================================'
 
+DENY_PROPOSAL_BANNER='================================================================
+  claude-sec: deny list proposal waiting for review
+================================================================
+claude-sec-deny-proposal.txt at the project root lists paths the
+deny-paths skill proposed for the workspace deny list. They are
+not in force yet. Review and add them from a terminal at the
+project root:
+
+    claude-sec scan
+
+The command shows the entries, asks for confirmation, adds them
+to .claude/hardening/deny-workspace-paths.txt, mirrors them into
+the sandbox and deletes the proposal file.
+================================================================'
+
 # ---------- handle missing skill files (diagnostic fallback) ----------
 # If a skill is missing the message switches to a different
 # diagnostic instead of recommending a skill the user does not have.
@@ -192,7 +217,7 @@ banners=""
 if [ "$deny_paths_empty" = true ]; then
     banners="$DENY_BANNER"
 fi
-for extra in guidance_missing:GUIDANCE_BANNER guidance_pending:DRAFT_BANNER; do
+for extra in deny_proposal_pending:DENY_PROPOSAL_BANNER guidance_missing:GUIDANCE_BANNER guidance_pending:DRAFT_BANNER; do
     flag="${extra%%:*}"
     text_var="${extra#*:}"
     [ "${!flag}" = true ] || continue
@@ -217,6 +242,9 @@ elif [ "$guidance_missing" = true ]; then
     asks="ask the user whether they want to run /claude-sec-generate-security-guidance now"
 else
     asks="do not offer a skill"
+fi
+if [ "$deny_proposal_pending" = true ]; then
+    asks="$asks; also tell the user that the proposed deny list entries are not in force until they run claude-sec scan in a terminal at the project root (you cannot add them yourself)"
 fi
 if [ "$guidance_pending" = true ]; then
     asks="$asks; also tell the user that the guidance draft must be reviewed and installed by running claude-sec guidance in a terminal at the project root (you cannot install it yourself)"

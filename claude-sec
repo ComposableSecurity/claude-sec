@@ -254,13 +254,10 @@ cmd_dot() {
 
     printf '\n'
     note "next, in Claude Code (open this project):"
-    if grep -qE '^[^[:space:]#]' "$dest/hardening/deny-workspace-paths.txt" 2>/dev/null; then
-        note "  • the deny list has rules; after editing it by hand, run"
-        note "    ${C_BOLD}claude-sec update-paths${C_RESET}${C_DIM}, and re-run ${C_BOLD}claude-sec scan${C_RESET}${C_DIM} when new secret files appear"
-    else
-        note "  • run ${C_BOLD}claude-sec scan${C_RESET}${C_DIM}, or the ${C_BOLD}/claude-sec-fill-deny-paths${C_RESET}${C_DIM} skill,"
-        note "    to find sensitive files and populate the deny list"
-    fi
+    note "  • optionally run the ${C_BOLD}/claude-sec-fill-deny-paths${C_RESET}${C_DIM} skill: it proposes sensitive"
+    note "    files a name-based scan misses; add them with ${C_BOLD}claude-sec scan${C_RESET}${C_DIM} in a terminal"
+    note "  • after editing the deny list by hand, run ${C_BOLD}claude-sec update-paths${C_RESET}${C_DIM},"
+    note "    and re-run ${C_BOLD}claude-sec scan${C_RESET}${C_DIM} when new secret files appear"
     note "  • if you enabled the security-guidance plugin, run the"
     note "    ${C_BOLD}/claude-sec-generate-security-guidance${C_RESET}${C_DIM} skill afterwards"
 }
@@ -772,11 +769,15 @@ for line in notes:
 PYEOF
 }
 
+# Proposal file the deny-paths skill writes at the project root.
+DENY_PROPOSAL_NAME="claude-sec-deny-proposal.txt"
+
 # `scan`: deterministic search for credential-shaped files. Lists the
 #          ones the deny list does not cover yet, appends them after
 #          the user confirms, and mirrors the list with update-paths.
 cmd_scan() {
     local deny_paths_file="$PWD/$DEST_NAME/hardening/deny-workspace-paths.txt"
+    local proposal_file="$PWD/$DENY_PROPOSAL_NAME"
 
     [ -f "$PWD/$DEST_NAME/settings.json" ] || \
         die "no $DEST_NAME/settings.json found in current directory, run 'claude-sec .' first"
@@ -785,12 +786,21 @@ cmd_scan() {
     command -v python3 >/dev/null 2>&1 || \
         die "python3 is required for 'scan' but was not found on PATH"
 
+    if [ -L "$proposal_file" ]; then
+        die "$DENY_PROPOSAL_NAME is a symlink; remove it and run the deny-paths skill again"
+    fi
+    local proposal_arg=""
+    if [ -f "$proposal_file" ]; then
+        proposal_arg="$proposal_file"
+        info "reading the deny-paths skill's proposal from $DENY_PROPOSAL_NAME"
+    fi
+
     step "scanning $PWD for credential-shaped files"
     local found
-    found="$(python3 - "$PWD" "$deny_paths_file" <<'PYEOF'
-import fnmatch, os, sys
+    found="$(python3 - "$PWD" "$deny_paths_file" "$proposal_arg" <<'PYEOF'
+import fnmatch, os, posixpath, sys
 
-root, deny_file = sys.argv[1], sys.argv[2]
+root, deny_file, proposal_file = sys.argv[1], sys.argv[2], sys.argv[3]
 
 FILE_PATTERNS = [
     ".env", ".env.*", "*.pem", "*.key", "*.p12", "*.pfx", "*.jks",
@@ -849,34 +859,85 @@ for cur, dirs, files in os.walk(root):
             if not covered(rel, entries):
                 found.append(rel)
 
+def listable(rel):
+    # One entry per line; no names that would break the file format.
+    return not ("\n" in rel or "\r" in rel or rel.startswith("#") or rel != rel.strip()
+                or set("*?[]{}!\\") & set(rel))
+
+out = []
 for rel in found:
-    # One entry per line; skip names that would break the file format.
-    if ("\n" in rel or "\r" in rel or rel.startswith("#") or rel != rel.strip()
-            or set("*?[]{}!\\") & set(rel)):
+    if not listable(rel):
         print(f"warning: skipped a name that cannot be listed: {rel!r}", file=sys.stderr)
         continue
-    print(rel)
+    out.append(("scan", rel))
+
+# Entries proposed by the deny-paths skill. The file sits in the
+# project, so every entry is checked the same way update-paths checks
+# the deny list, and only relative paths inside the project are taken.
+if proposal_file:
+    with open(proposal_file, encoding="utf-8") as f:
+        lines = f.read().splitlines()
+    for n, line in enumerate(lines, 1):
+        entry = line.strip()
+        if not entry or entry.startswith("#"):
+            continue
+        is_dir = entry.endswith("/")
+        norm = posixpath.normpath(entry)
+        if not listable(entry):
+            why = "contains wildcard or escape characters"
+        elif entry.startswith("/") or entry.startswith("~"):
+            why = "is not a path relative to the project root"
+        elif ".." in entry.split("/") or norm in (".", ""):
+            why = "uses .. or names the project root"
+        else:
+            why = None
+        if why:
+            print(f"warning: {os.path.basename(proposal_file)} line {n}: {entry!r} {why}, skipped",
+                  file=sys.stderr)
+            continue
+        rel = norm + ("/" if is_dir else "")
+        if covered(norm, entries) or any(rel == r or norm == r.rstrip("/") for _, r in out):
+            continue
+        out.append(("proposal", rel))
+
+for source, rel in out:
+    print(f"{source} {rel}")
 PYEOF
 )" || die "scan failed"
 
     if [ -z "$found" ]; then
         ok "no new credential-shaped files found"
     else
-        local count
+        local count from_scan from_proposal
         count="$(printf '%s\n' "$found" | wc -l | tr -d ' ')"
+        from_scan="$(printf '%s\n' "$found" | sed -n 's/^scan //p')"
+        from_proposal="$(printf '%s\n' "$found" | sed -n 's/^proposal //p')"
         note "found $count path(s) not covered by the deny list:"
-        printf '%s\n' "$found" | sed 's/^/      /' | cat -v
+        printf '%s\n' "$found" | sed 's/^\([a-z]*\) /      [\1] /' | cat -v
         printf '\n'
+        note "[scan]: found by name; [proposal]: proposed by the deny-paths skill"
         note "edit $DEST_NAME/hardening/deny-workspace-paths.txt afterwards to drop false positives"
         if confirm_yes "add them to the deny list?"; then
             {
-                printf '\n# added by claude-sec scan on %s\n' "$(date +%Y-%m-%d)"
-                printf '%s\n' "$found"
+                if [ -n "$from_scan" ]; then
+                    printf '\n# added by claude-sec scan on %s\n' "$(date +%Y-%m-%d)"
+                    printf '%s\n' "$from_scan"
+                fi
+                if [ -n "$from_proposal" ]; then
+                    printf '\n# proposed by the deny-paths skill, added by claude-sec scan on %s\n' "$(date +%Y-%m-%d)"
+                    printf '%s\n' "$from_proposal"
+                fi
             } >> "$deny_paths_file"
             ok "added $count path(s) to $DEST_NAME/hardening/deny-workspace-paths.txt"
         else
             note "deny list not changed"
         fi
+    fi
+
+    # The proposal is used once, whatever the answer was.
+    if [ -n "$proposal_arg" ]; then
+        rm -f "$proposal_file"
+        note "removed $DENY_PROPOSAL_NAME"
     fi
 
     if grep -qE '^[^[:space:]#]' "$deny_paths_file" 2>/dev/null; then
