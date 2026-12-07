@@ -95,7 +95,9 @@ with `.claude/`. Upgrading needs `python3`.
 | Subcommand | What it does |
 | --- | --- |
 | `claude-sec .` | Drops a minimal **security floor** into `./.claude` (sandbox, permissions, file-access hook, SessionStart nudge). Optional layers are **not** included here. A fresh install starts in network mode `lock`. If `./.claude` already exists it is upgraded in place: backup first, policy files, extra settings and the network mode kept (see above). Then offers `claude-sec configure` and `claude-sec scan`. Requires `python3`. |
-| `claude-sec configure` | Interactively walks each optional layer (native workspace boundary, security-guidance plugin, Bash review prompt, MCP audit prompt) read from this checkout's `_claude/hardening/features/` (not from the project) and merges the chosen ones into `./.claude/settings.json`. A snippet that would change a value of the security floor or replace a floor hook is refused. Idempotent — safe to re-run. Requires `python3`. |
+| `claude-sec configure` | Interactively walks each optional layer (native workspace boundary, security-guidance plugin, Bash review prompt, MCP audit prompt, home credential stores) read from this checkout's `_claude/hardening/features/` (not from the project), shows whether it is on, and merges or removes it in `./.claude/settings.json`. A snippet that would change a value of the security floor or replace a floor hook is refused. Idempotent, safe to re-run. Requires `python3`. |
+| `claude-sec configure status` | Lists every optional feature as `on`, `off` or `partial` (some of its settings are missing or a hook entry was changed by hand). Changes nothing. |
+| `claude-sec configure enable <feature>` / `disable <feature>` | Enables or disables one feature, named after its snippet file without the number (for example `home-credentials`). `disable` removes only what the snippet adds (see [Step 1](#step-1--claude-sec-configure)). |
 | `claude-sec guidance` | Shows the `claude-security-guidance.md` draft at the project root (written by the guidance skill) and, after you confirm it, installs it as `./.claude/claude-security-guidance.md`, where the security-guidance plugin reads it. If you do not confirm, the installed file stays as it was (an empty file if there was none). Either way both guidance files the plugin reads (`claude-security-guidance.md` and `claude-security-guidance.local.md` in `./.claude/`) exist and are added to `sandbox.filesystem.denyWrite`. See [Step 4](#step-4--claude-sec-generate-security-guidance-and-claude-sec-guidance-optional). Requires `python3`. |
 | `claude-sec scan` | Deterministic scan of the project for credential-shaped files and directories (`.env` and `.env.*` except templates such as `.env.example`, `*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.jks`, `*.keystore`, `*.kdbx`, SSH private keys, `.netrc`, `.npmrc`, `.pypirc`, `.htpasswd`, `.git-credentials`, `*.tfstate`, `credentials*.json`, `service-account*.json`, `*.ovpn`, and `secrets/`, `.secrets/`, `private_keys/` directories). Skips `.git`, `.claude`, `node_modules` and virtualenvs. Lists only paths the deny list does not cover yet, appends them to `./.claude/hardening/deny-workspace-paths.txt` after you confirm, then runs `update-paths`. Re-run it when new secret files appear. Requires `python3`. |
 | `claude-sec network [status\|lock\|ask\|allowlist]` | Shows or switches the network mode of sandboxed commands by adding or removing only the `"*"` entry of `sandbox.network.deniedDomains`. `allowlist` requires `sandbox.network.strictAllowlist: true` in user or managed settings and refuses otherwise. See [Network modes](#network-modes). Requires `python3`. |
@@ -140,7 +142,7 @@ list by hand (then `claude-sec update-paths`) or with another
 ### Step 1 — `claude-sec configure`
 
 Run this in a terminal at the project root. It walks each optional
-layer and asks y/n:
+layer, shows whether it is currently on, and asks y/n:
 
 - the native workspace boundary
   (`permissions.blockReadsOutsideWorkingDirectories` /
@@ -155,10 +157,35 @@ layer and asks y/n:
 and then asks for the [network mode](#network-modes) (`lock`, `ask`
 or `allowlist`).
 
-Whatever you say "yes" to is merged into `.claude/settings.json`.
-Anything you decline is simply left out. The merge is idempotent —
-re-running with the same answers is a no-op, and re-running with
-different answers upserts hook entries by `matcher` (no duplicates).
+For a feature that is off, "yes" merges it into
+`.claude/settings.json`. For a feature that is on, the question is
+whether to keep it, and "no" disables it. For a `partial` feature
+(part of it missing, or a hook entry of it changed by hand) you are
+asked whether to apply it again, which replaces a changed hook
+entry, or to disable it; both default to no, and then nothing
+changes. The merge is idempotent:
+re-running with the same answers changes nothing, and hook entries
+are upserted by `matcher` (no duplicates).
+
+`claude-sec configure status` lists the features and their state,
+and `claude-sec configure enable <feature>` or `disable <feature>`
+changes one without the walk-through. Disabling removes only what
+the feature's snippet adds, and never a value the security floor
+sets:
+
+- a setting such as `blockReadsOutsideWorkingDirectories` only if
+  it still has the snippet's value;
+- the snippet's list items, such as the home credential paths in
+  `sandbox.filesystem.denyRead`; the deny list is mirrored again
+  right after (as `update-paths` does), so paths that
+  `deny-workspace-paths.txt` lists stay protected;
+- a prompt hook only if it is identical to the snippet's entry. An
+  entry with the same `matcher` that was changed by hand is kept,
+  with a warning (`enable` would replace it);
+- the plugin's `enabledPlugins` entry. The guidance files and their
+  `denyWrite` entries stay.
+
+If any step fails, the previous `settings.json` is restored.
 
 ### Step 2 — `/claude-sec-fill-deny-paths` in Claude Code
 

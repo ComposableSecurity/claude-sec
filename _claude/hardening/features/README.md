@@ -56,6 +56,33 @@ settings:
 This makes `claude-sec configure` idempotent: running it again with
 the same answers leaves `.claude/settings.json` unchanged.
 
+## Feature state and disabling
+
+`claude-sec configure status` compares each `patch` with the
+settings: `on` when every value, list item and hook entry of the
+patch is present, `off` when none is, and `partial` otherwise (also
+when a hook entry with the patch's `matcher` exists with other
+content). The feature name is the file name without the `NN-`
+prefix and `.json`.
+
+`claude-sec configure disable <feature>` (or answering "no" to
+keeping a feature) reverses the patch:
+
+- **Scalars** are removed only if they still have the patch value
+  and the floor does not define them.
+- **List items** of the patch are removed, except items the floor
+  list also has.
+- **Hook entries** are removed only if they are identical to the
+  patch entry; a changed entry with the same `matcher` is kept and
+  reported.
+- **Objects and lists** left empty are removed unless the floor
+  defines them.
+
+Afterwards the deny list is mirrored again, the same way as
+`claude-sec update-paths`, so a path that both the patch and
+`deny-workspace-paths.txt` add stays in `sandbox.filesystem`. On
+any error the previous settings are restored.
+
 ## Floor check
 
 A patch may only add to the security floor (`_claude/settings.json`

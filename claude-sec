@@ -6,11 +6,14 @@
 #                  in the current working directory. An existing
 #                  ./.claude is upgraded in place (backup first; policy
 #                  files, extra settings and other files are kept).
-#   configure      Interactively enable optional security features (the
-#                  native workspace boundary, the security-guidance
-#                  plugin, the Bash review prompt, the MCP audit
-#                  prompt) by merging snippets from this checkout's
-#                  _claude/hardening/features/ into ./.claude/settings.json.
+#   configure      Interactively enable or disable optional security
+#                  features (the native workspace boundary, the
+#                  security-guidance plugin, the Bash review prompt, the
+#                  MCP audit prompt, home credential stores) by merging
+#                  snippets from this checkout's _claude/hardening/features/
+#                  into ./.claude/settings.json, or removing what a snippet
+#                  added. `configure status` lists the features and their
+#                  state; `configure enable|disable <feature>` changes one.
 #                  Requires python3.
 #   update-paths   Mirror every active rule from
 #                  ./.claude/hardening/deny-workspace-paths.txt into
@@ -152,10 +155,12 @@ ${C_BOLD}USAGE${C_RESET}
 ${C_BOLD}SUBCOMMANDS${C_RESET}
     ${C_GREEN}.${C_RESET}              Copy this checkout's ${C_DIM}_claude/${C_RESET} into ${C_DIM}./.claude${C_RESET} in
                    the current working directory.
-    ${C_GREEN}configure${C_RESET}      Interactively enable optional security features.
+    ${C_GREEN}configure${C_RESET}      Interactively enable or disable optional security features.
                    Walks each feature in this checkout's ${C_DIM}_claude/hardening/features/${C_RESET},
-                   asks y/n, and merges the chosen snippets into
-                   ${C_DIM}./.claude/settings.json${C_RESET}. Idempotent — safe to re-run.
+                   shows whether it is on, and merges or removes its snippet in
+                   ${C_DIM}./.claude/settings.json${C_RESET}. Idempotent, safe to re-run.
+                   ${C_DIM}configure status${C_RESET} lists the features and their state;
+                   ${C_DIM}configure enable <feature>${C_RESET} | ${C_DIM}disable <feature>${C_RESET} changes one.
     ${C_GREEN}update-paths${C_RESET}   Mirror every active rule from
                    ${C_DIM}./.claude/hardening/deny-workspace-paths.txt${C_RESET} into
                    ${C_DIM}sandbox.filesystem.denyRead${C_RESET} and ${C_DIM}denyWrite${C_RESET}, and as
@@ -386,8 +391,14 @@ os.replace(tmp, dest_path)
 PYEOF
 }
 
-# `configure` — interactively enable optional security features by
-#               merging snippets from features/ into .claude/settings.json
+# `configure`: show, enable or disable optional security features by
+#              merging snippets from features/ into .claude/settings.json
+#              or removing what a snippet added.
+#
+#   configure                    walk every feature and ask
+#   configure status             list features and their state
+#   configure enable <feature>   enable one feature
+#   configure disable <feature>  disable one feature
 cmd_configure() {
     local dest_settings="$PWD/$DEST_NAME/settings.json"
     # Feature snippets and the floor are read from this claude-sec
@@ -395,6 +406,7 @@ cmd_configure() {
     # to ship its own "features" that rewrite the settings.
     local features_dir="$SCRIPT_DIR/$TEMPLATE_NAME/$FEATURES_REL"
     local floor_settings="$SCRIPT_DIR/$TEMPLATE_NAME/settings.json"
+    local usage="usage: claude-sec configure [status | enable <feature> | disable <feature>]"
 
     [ -f "$dest_settings" ] || \
         die "no $DEST_NAME/settings.json found in current directory — run 'claude-sec .' first"
@@ -405,76 +417,294 @@ cmd_configure() {
     command -v python3 >/dev/null 2>&1 || \
         die "python3 is required for 'configure' but was not found on PATH"
 
-    # Snapshot for atomic restore on failure.
-    local backup
-    backup="$(mktemp)"
-    cp "$dest_settings" "$backup"
+    local feature_file
+    case "${1:-}" in
+        "")
+            _configure_interactive ;;
+        status)
+            [ $# -eq 1 ] || die "$usage"
+            _configure_status ;;
+        enable|disable)
+            [ $# -eq 2 ] || die "$usage"
+            feature_file="$(_feature_find "$features_dir" "$2")" || \
+                die "unknown feature: $2 (see 'claude-sec configure status')"
+            if [ "$1" = enable ]; then
+                _feature_version_ok "$feature_file" || exit 1
+            fi
+            _feature_set "$1" "$feature_file"
+            ;;
+        *)
+            die "$usage" ;;
+    esac
 
+    # status only reads; every other path may have enabled the plugin.
+    if [ "${1:-}" != status ] && _plugin_enabled "$dest_settings"; then
+        _guidance_lock "$PWD/$DEST_NAME"
+    fi
+}
+
+# Helper: walk every feature, show its state and ask. Uses the locals
+# of cmd_configure.
+_configure_interactive() {
     step "configuring optional features in $dest_settings"
     printf '\n'
 
-    local have_version
-    have_version="$(claude_version)"
-
-    local enabled_count=0
-    local feature_file
+    local enabled_count=0 disabled_count=0
+    local feature_file title description state ask
     for feature_file in "$features_dir"/*.json; do
         [ -f "$feature_file" ] || continue
 
-        # Pull title and description out of the snippet for the prompt.
-        local title description
         title="$(_feature_meta "$feature_file" title)"
         description="$(_feature_meta "$feature_file" description)"
-        [ -n "$title" ] || title="$(basename "$feature_file" .json)"
+        [ -n "$title" ] || title="$(_feature_name "$feature_file")"
+        state="$(_feature_state state "$feature_file")" || die "could not read $dest_settings"
 
-        printf '%s %s%s%s\n'   "$TAG" "$C_BOLD" "$title" "$C_RESET"
+        printf '%s %s%s%s (%s, currently %s)\n' "$TAG" "$C_BOLD" "$title" "$C_RESET" \
+            "$(_feature_name "$feature_file")" "$state"
         if [ -n "$description" ]; then
-            # Wrap the description for legibility.
             printf '%s   %s%s%s\n' "$TAG" "$C_DIM" "$description" "$C_RESET"
         fi
 
-        # Version gate: a feature may declare the oldest Claude Code
-        # release that supports its settings.
-        local min_version
-        min_version="$(_feature_meta "$feature_file" minClaudeVersion)"
-        if [ -n "$min_version" ]; then
-            if [ -z "$have_version" ]; then
-                warn "needs Claude Code >= $min_version; the installed version could not be detected"
-            elif ! version_ge "$have_version" "$min_version"; then
-                note "skipped: $title (needs Claude Code >= $min_version, installed $have_version)"
+        if [ "$state" = off ]; then
+            if ! _feature_version_ok "$feature_file"; then
                 printf '\n'
                 continue
             fi
-        fi
-
-        local ask=confirm
-        if [ "$(_feature_meta "$feature_file" recommended)" = "true" ]; then
-            ask=confirm_yes
-        fi
-        if "$ask" "enable this feature?"; then
-            if ! _feature_apply "$feature_file" "$dest_settings" "$floor_settings"; then
-                warn "failed to apply $title — restoring previous settings"
-                cp "$backup" "$dest_settings"
-                rm -f "$backup"
-                die "configuration aborted"
+            ask=confirm
+            if [ "$(_feature_meta "$feature_file" recommended)" = "true" ]; then
+                ask=confirm_yes
             fi
-            ok "enabled: $title"
-            enabled_count=$((enabled_count + 1))
+            if "$ask" "enable this feature?"; then
+                _feature_set enable "$feature_file"
+                enabled_count=$((enabled_count + 1))
+            else
+                note "left off: $title"
+            fi
+        elif [ "$state" = on ]; then
+            if confirm_yes "keep this feature enabled?"; then
+                note "kept: $title"
+            else
+                _feature_set disable "$feature_file"
+                disabled_count=$((disabled_count + 1))
+            fi
         else
-            note "skipped: $title"
+            # partial: applying it again would replace a hook entry
+            # changed by hand, so nothing happens without a "yes".
+            warn "only part of this feature is in the settings, or a hook entry of it was changed by hand"
+            if confirm "apply it again (replaces hook entries changed by hand)?"; then
+                _feature_set enable "$feature_file"
+                enabled_count=$((enabled_count + 1))
+            elif confirm "disable it (keeps hook entries changed by hand)?"; then
+                _feature_set disable "$feature_file"
+                disabled_count=$((disabled_count + 1))
+            else
+                note "left as it is: $title"
+            fi
         fi
         printf '\n'
     done
 
-    rm -f "$backup"
-    ok "configuration complete ($enabled_count enabled)"
+    ok "configuration complete ($enabled_count enabled, $disabled_count disabled)"
 
     printf '\n'
     _network_choose "$dest_settings"
+}
 
-    if _plugin_enabled "$dest_settings"; then
-        _guidance_lock "$PWD/$DEST_NAME"
+# Helper: list every feature with its state. Uses the locals of
+# cmd_configure.
+_configure_status() {
+    local feature_file state title partial=0
+    info "optional features in $dest_settings:"
+    for feature_file in "$features_dir"/*.json; do
+        [ -f "$feature_file" ] || continue
+        state="$(_feature_state state "$feature_file")" || die "could not read $dest_settings"
+        title="$(_feature_meta "$feature_file" title)"
+        printf '%s   %-8s %-26s %s%s%s\n' "$TAG" "$state" "$(_feature_name "$feature_file")" \
+            "$C_DIM" "$title" "$C_RESET"
+        [ "$state" = partial ] && partial=1
+    done
+    [ "$partial" = 1 ] || return 0
+    note "partial: some of the feature's settings are missing or were changed by hand;"
+    note "'claude-sec configure enable <feature>' applies it again (a hook entry changed by"
+    note "hand is replaced), 'disable' removes what is left and keeps changed hook entries"
+}
+
+# Helper: print the feature name of snippet $1 (file name without the
+# NN- prefix and .json).
+_feature_name() {
+    local name
+    name="$(basename "$1" .json)"
+    printf '%s\n' "${name#[0-9][0-9]-}"
+}
+
+# Helper: print the snippet in features dir $1 whose name is $2.
+_feature_find() {
+    local f
+    for f in "$1"/*.json; do
+        [ -f "$f" ] || continue
+        if [ "$(_feature_name "$f")" = "$2" ]; then
+            printf '%s\n' "$f"
+            return 0
+        fi
+    done
+    return 1
+}
+
+# Helper: succeed if the installed Claude Code supports snippet $1
+# (its optional minClaudeVersion). An undetectable version only warns.
+_feature_version_ok() {
+    local min_version have_version title
+    min_version="$(_feature_meta "$1" minClaudeVersion)"
+    [ -n "$min_version" ] || return 0
+    have_version="$(claude_version)"
+    if [ -z "$have_version" ]; then
+        warn "needs Claude Code >= $min_version; the installed version could not be detected"
+        return 0
     fi
+    if ! version_ge "$have_version" "$min_version"; then
+        title="$(_feature_meta "$1" title)"
+        note "skipped: ${title:-$(_feature_name "$1")} (needs Claude Code >= $min_version, installed $have_version)"
+        return 1
+    fi
+}
+
+# Helper: enable ($1 = enable) or disable ($1 = disable) snippet $2 in
+# $dest_settings, restoring the previous settings on any failure.
+# Disabling runs the deny-list mirror again afterwards, so entries the
+# deny list needs are never lost together with a feature. Uses the
+# locals of cmd_configure.
+_feature_set() {
+    local action="$1" feature_file="$2" title backup out line
+    local deny_file="$PWD/$DEST_NAME/hardening/deny-workspace-paths.txt"
+    title="$(_feature_meta "$feature_file" title)"
+    [ -n "$title" ] || title="$(_feature_name "$feature_file")"
+
+    backup="$(mktemp)"
+    cp "$dest_settings" "$backup"
+    if [ "$action" = enable ]; then
+        if ! _feature_apply "$feature_file" "$dest_settings" "$floor_settings"; then
+            cp "$backup" "$dest_settings"; rm -f "$backup"
+            die "failed to enable $title, previous settings restored"
+        fi
+        rm -f "$backup"
+        ok "enabled: $title"
+        return 0
+    fi
+
+    if ! out="$(_feature_state remove "$feature_file")"; then
+        cp "$backup" "$dest_settings"; rm -f "$backup"
+        die "failed to disable $title, previous settings restored"
+    fi
+    if [ -f "$deny_file" ] && \
+       ! _update_paths_apply "$deny_file" "$dest_settings" "$PWD" >/dev/null; then
+        cp "$backup" "$dest_settings"; rm -f "$backup"
+        die "could not mirror the deny list after disabling $title, previous settings restored (run 'claude-sec update-paths' to see why)"
+    fi
+    rm -f "$backup"
+    while IFS= read -r line; do
+        [ -n "$line" ] && warn "$line"
+    done <<EOF
+$out
+EOF
+    ok "disabled: $title"
+}
+
+# Helper: with $1 = state, print on, off or partial for snippet $2 in
+# $dest_settings. With $1 = remove, take out of $dest_settings what
+# snippet $2 adds and print a line for every entry left in place:
+#   - a scalar only if it still has the snippet's value;
+#   - list items of the snippet, except items the floor also has;
+#   - a hook entry only if it is identical to the snippet's entry (one
+#     with the same matcher that was changed is kept, with a warning);
+#   - objects and lists left empty, unless the floor defines them.
+# Floor values are never removed. Uses the locals of cmd_configure.
+_feature_state() {
+    python3 - "$1" "$2" "$dest_settings" "$floor_settings" <<'PYEOF'
+import json, os, sys, tempfile
+
+action, snippet_path, dest_path, floor_path = sys.argv[1:5]
+with open(snippet_path) as f:
+    patch = json.load(f).get("patch", {})
+with open(dest_path) as f:
+    settings = json.load(f)
+with open(floor_path) as f:
+    floor = json.load(f)
+if not isinstance(patch, dict) or not isinstance(settings, dict):
+    sys.exit("error: patch or settings is not an object")
+
+MISSING = object()
+
+def child(node, key):
+    return node.get(key, MISSING) if isinstance(node, dict) else MISSING
+
+def same_matcher(item, items):
+    return isinstance(item, dict) and "matcher" in item and any(
+        isinstance(e, dict) and e.get("matcher") == item["matcher"] for e in items)
+
+def count(target, p):
+    """Return (present, changed, total) for the leaves of patch node p.
+    A hook entry whose matcher is there with other content is changed."""
+    if isinstance(p, dict):
+        present = changed = total = 0
+        for k, v in p.items():
+            a, c, t = count(child(target, k), v)
+            present, changed, total = present + a, changed + c, total + t
+        return present, changed, total
+    if isinstance(p, list):
+        items = target if isinstance(target, list) else []
+        present = sum(1 for item in p if item in items)
+        changed = sum(1 for item in p if item not in items and same_matcher(item, items))
+        return present, changed, len(p)
+    return (1 if target is not MISSING and target == p else 0), 0, 1
+
+if action == "state":
+    present, changed, total = count(settings, patch)
+    if present == total:
+        print("on")
+    elif present == 0 and changed == 0:
+        print("off")
+    else:
+        print("partial")
+    sys.exit(0)
+
+notes = []
+
+def remove(target, p, fl, where):
+    for k, v in p.items():
+        if k not in target:
+            continue
+        name = f"{where}.{k}" if where else k
+        fk = child(fl, k)
+        if isinstance(v, dict):
+            if isinstance(target[k], dict):
+                remove(target[k], v, fk, name)
+        elif isinstance(v, list):
+            if isinstance(target[k], list):
+                keep = fk if isinstance(fk, list) else []
+                for item in v:
+                    if item in keep:
+                        continue
+                    if item in target[k]:
+                        target[k] = [e for e in target[k] if e != item]
+                    elif same_matcher(item, target[k]):
+                        notes.append(f"kept {name} entry with matcher {item['matcher']!r}: "
+                                     "it differs from the feature (changed by hand?)")
+        elif target[k] == v and fk is MISSING:
+            del target[k]
+        if k in target and isinstance(target[k], (dict, list)) and not target[k] and fk is MISSING:
+            del target[k]
+
+remove(settings, patch, floor, "")
+
+fd, tmp = tempfile.mkstemp(dir=os.path.dirname(dest_path), prefix=".settings.", suffix=".tmp")
+with os.fdopen(fd, "w") as f:
+    json.dump(settings, f, indent=2)
+    f.write("\n")
+os.chmod(tmp, os.stat(dest_path).st_mode & 0o777)
+os.replace(tmp, dest_path)
+for line in notes:
+    print(line)
+PYEOF
 }
 
 # `scan`: deterministic search for credential-shaped files. Lists the

@@ -234,8 +234,8 @@ more than one hard link.
     `deny-workspace-paths.txt` after the user confirms the list, and
     then runs `claude-sec update-paths`. It never removes entries.
   - Apart from those entries, the template default and the
-    home-credential-stores feature snippet (applied by
-    `claude-sec configure`),
+    home-credential-stores feature snippet (applied, and removed
+    again on disable, by `claude-sec configure`),
     `sandbox.filesystem.denyRead` and `sandbox.filesystem.denyWrite`
     must only be written by `claude-sec update-paths`. Its merge
     is set-style: every active rule from
@@ -263,7 +263,11 @@ more than one hard link.
     own checkout, never from the project, and must refuse a patch
     that changes a floor value or reuses a floor hook matcher. Write
     settings through a randomly named temp file, never a fixed
-    `settings.json.tmp`.
+    `settings.json.tmp`. Disabling a feature may only remove what
+    its snippet adds: never a floor value or floor list item, never
+    a hook entry that differs from the snippet's, and it must mirror
+    the deny list again afterwards so no deny-list path is lost.
+    `configure status` only reads.
   - `claude-sec .` must never delete an existing `.claude/`. On an
     existing directory it upgrades in place: back up first, keep
     `deny-workspace-paths.txt`, `allow-paths.txt` and files the
@@ -283,7 +287,8 @@ more than one hard link.
   - The `security-guidance@claude-plugins-official` plugin is
     optional and gated by `claude-sec configure`. If the user
     enables it, do not disable it in `enabledPlugins` from
-    anywhere else.
+    anywhere else (`claude-sec configure` disables it only when the
+    user asks).
 
 ## Quick map
 
