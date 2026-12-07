@@ -233,6 +233,10 @@ more than one hard link.
     common secret file names in `permissions.deny` must stay. Keep
     the leading `/` (project-root relative) and do not add patterns
     that also match shared templates such as `.env.example`.
+  - The floor's `Edit(/**/...)` rules for files that run code
+    outside the sandbox (`.git/hooks/**`, `.git/config`,
+    `.mcp.json`, `.envrc`, `.vscode/**`, `.idea/**`) must stay, and
+    `enableAllProjectMcpServers` must stay `false`.
   - `claude-sec scan` only appends entries to
     `deny-workspace-paths.txt` after the user confirms the list, and
     then runs `claude-sec update-paths`. It never removes entries.

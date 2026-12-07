@@ -663,7 +663,10 @@ This section documents every parameter used in `.claude/settings.json`.
   `*.key`, `*.p12`, `*.pfx`, `*.jks`, `*.keystore`, `*.kdbx`,
   `id_rsa`, `id_dsa`, `id_ecdsa`, `id_ed25519`, `.netrc`, `.npmrc`,
   `.pypirc`, `.htpasswd`, `*.tfstate`, `*.tfstate.backup`,
-  `credentials.json`, `service-account*.json`.
+  `credentials.json`, `service-account*.json`. Also `Edit(...)` only
+  for files that make other programs run code: `/**/.git/hooks/**`,
+  `/**/.git/config`, `/**/.mcp.json`, `/**/.envrc`, `/**/.vscode/**`
+  and `/**/.idea/**`.
 - **Controls:** Tools / patterns Claude Code must refuse.
 - **Why:** `WebFetch` and `WebSearch` reach out to the network from the
   agent itself, bypassing the Bash sandbox. They are denied here as part
@@ -677,6 +680,15 @@ This section documents every parameter used in `.claude/settings.json`.
   have no exceptions, and it would also block `.env.example`. Deny
   rules cannot be overridden by allow rules; to read such a file,
   remove the rule from `.claude/settings.json` outside Claude Code.
+  The `Edit(...)`-only rules cover files that run code outside the
+  sandbox: git hooks and `git config` (for example `core.fsmonitor`
+  or `core.hooksPath`) run on ordinary git commands, `.mcp.json`
+  starts MCP servers in the next session, direnv runs `.envrc` when
+  you enter the directory, and editor settings can start tasks or
+  tools when the folder is opened. The sandbox already keeps `Bash`
+  from writing most of them; without these rules the file tools
+  would only ask before writing. Reading stays allowed. Edit these
+  files yourself, outside Claude Code.
 - **Added by `claude-sec update-paths`:** `Read(...)` and `Edit(...)`
   rules for every entry in `deny-workspace-paths.txt` (see
   [Step 3](#step-3--claude-sec-update-paths)). Claude Code applies
@@ -709,6 +721,16 @@ This section documents every parameter used in `.claude/settings.json`.
 - **Status:** requires Claude Code 2.1.314 or newer (the read key
   alone exists since 2.1.257). `claude-sec configure` skips the
   feature on older releases.
+
+### `enableAllProjectMcpServers`
+
+- **Value:** `false`
+- **Controls:** Whether Claude Code starts every MCP server listed in
+  the project's `.mcp.json` without asking.
+- **Why:** A cloned repository can ship its own `.mcp.json`. With
+  `false`, Claude Code asks before it starts each of those servers.
+  `claude-sec doctor` also flags `true` in local, user and managed
+  settings.
 
 ### `enabledPlugins`
 

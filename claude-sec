@@ -1921,7 +1921,8 @@ def weakening(name, settings, can_override_floor):
     if (get(settings, "permissions.defaultMode") == "bypassPermissions"
             and not any("permissions.defaultMode" in f for f in found)):
         found.append("sets permissions.defaultMode to bypassPermissions")
-    if get(settings, "enableAllProjectMcpServers") is True:
+    if (get(settings, "enableAllProjectMcpServers") is True
+            and not any("enableAllProjectMcpServers" in f for f in found)):
         found.append("sets enableAllProjectMcpServers, so project MCP servers start without asking")
     for rule in (get(settings, "permissions.allow") or []):
         if rule in ("WebFetch", "WebSearch", "Bash", "Read", "Edit", "Write") or rule.endswith("(*)"):

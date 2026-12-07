@@ -79,9 +79,16 @@
       "Read(/**/credentials.json)",
       "Edit(/**/credentials.json)",
       "Read(/**/service-account*.json)",
-      "Edit(/**/service-account*.json)"
+      "Edit(/**/service-account*.json)",
+      "Edit(/**/.git/hooks/**)",
+      "Edit(/**/.git/config)",
+      "Edit(/**/.mcp.json)",
+      "Edit(/**/.envrc)",
+      "Edit(/**/.vscode/**)",
+      "Edit(/**/.idea/**)"
     ]
   },
+  "enableAllProjectMcpServers": false,
   "enabledPlugins": {},
   "hooks": {
     "SessionStart": [
