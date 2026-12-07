@@ -122,7 +122,7 @@ with `.claude/`. Upgrading needs `python3`.
 | Subcommand | What it does |
 | --- | --- |
 | `claude-sec .` | Drops a minimal **security floor** into `./.claude` (sandbox, permissions, file-access hook, SessionStart nudge). Optional layers are **not** included here. A fresh install starts in network mode `lock`. If `./.claude` already exists it is upgraded in place: backup first, policy files, extra settings and the network mode kept (see above). Then offers `claude-sec configure` and `claude-sec scan`. Requires `python3`. |
-| `claude-sec configure` | Interactively walks each optional layer (native workspace boundary, security-guidance plugin, Bash review prompt, MCP audit prompt, home credential stores) read from this checkout's `_claude/hardening/features/` (not from the project), shows whether it is on, and merges or removes it in `./.claude/settings.json`. A snippet that would change a value of the security floor or replace a floor hook is refused. Idempotent, safe to re-run. Requires `python3`. |
+| `claude-sec configure` | Interactively walks each optional layer (native workspace boundary, security-guidance plugin, Bash review prompt, MCP audit prompt, home credential stores, credential environment variables) read from this checkout's `_claude/hardening/features/` (not from the project), shows whether it is on, and merges or removes it in `./.claude/settings.json`. A snippet that would change a value of the security floor or replace a floor hook is refused. Idempotent, safe to re-run. Requires `python3`. |
 | `claude-sec configure status` | Lists every optional feature as `on`, `off` or `partial` (some of its settings are missing or a hook entry was changed by hand). Changes nothing. |
 | `claude-sec configure enable <feature>` / `disable <feature>` | Enables or disables one feature, named after its snippet file without the number (for example `home-credentials`). `disable` removes only what the snippet adds (see [Step 1](#step-1--claude-sec-configure)). |
 | `claude-sec guidance` | Shows the `claude-security-guidance.md` draft at the project root (written by the guidance skill) and, after you confirm it, installs it as `./.claude/claude-security-guidance.md`, where the security-guidance plugin reads it. If you do not confirm, the installed file stays as it was (an empty file if there was none). Either way both guidance files the plugin reads (`claude-security-guidance.md` and `claude-security-guidance.local.md` in `./.claude/`) exist and are added to `sandbox.filesystem.denyWrite`. See [Step 4](#step-4--claude-sec-generate-security-guidance-and-claude-sec-guidance-optional). Requires `python3`. |
@@ -180,6 +180,8 @@ layer, shows whether it is currently on, and asks y/n:
 - the MCP audit prompt (`hooks.PreToolUse[mcp__.*]`)
 - home credential stores in `sandbox.filesystem.denyRead`
   (recommended, so the prompt defaults to yes)
+- credential environment variables in
+  `sandbox.credentials.envVars` (recommended)
 
 and then asks for the [network mode](#network-modes) (`lock`, `ask`
 or `allowlist`).
@@ -479,6 +481,31 @@ This section documents every parameter used in `.claude/settings.json`.
   `denyWrite` by default because that would block legitimate
   shell operations (e.g. `ssh-keygen` writing to `~/.ssh/`).
 
+### `sandbox.credentials.envVars`
+
+- **Value:** not set in the template.
+- **Added by `claude-sec configure` (optional, recommended):** the
+  "Credential environment variables" feature adds
+  `{ "name": "<VAR>", "mode": "deny" }` for `AWS_ACCESS_KEY_ID`,
+  `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`,
+  `AZURE_CLIENT_SECRET`, `GOOGLE_APPLICATION_CREDENTIALS`,
+  `GITHUB_TOKEN`, `GH_TOKEN`, `GITLAB_TOKEN`, `NPM_TOKEN`,
+  `NODE_AUTH_TOKEN`, `TWINE_PASSWORD`, `ANTHROPIC_API_KEY`,
+  `OPENAI_API_KEY` and `HF_TOKEN`.
+- **Controls:** Environment variables that sandboxed commands do
+  not get. `deny` unsets the variable for `Bash` and the processes
+  it starts; Claude Code itself keeps it. (Claude Code also has a
+  `mask` mode that shows a placeholder and puts the real value back
+  in its network proxy; it needs allowed hosts and works as `deny`
+  on macOS, so claude-sec does not use it.)
+- **Why:** Sandboxed commands inherit the environment Claude Code
+  was started from, so without these entries `env` or `printenv`
+  shows your tokens to the agent, which can then copy them into
+  files, commits or tool calls. `DATABASE_URL` and similar names are
+  left out on purpose, because they often point at a local
+  development database. Trade-off: sandboxed `gh`, `aws`, `az` or
+  `npm publish` with a token stop finding it; run those yourself
+  outside Claude Code, or remove the entry you need.
 
 ### `sandbox.network.allowedDomains`
 
@@ -784,6 +811,13 @@ and the processes it starts. They do not cover:
 - command hooks, local MCP servers, plugins and their monitors, mods,
   LSP servers and helpers such as `apiKeyHelper` or the status line
   command, which run with your full access.
+
+The same holds for environment variables:
+[`sandbox.credentials.envVars`](#sandboxcredentialsenvvars) hides
+them from sandboxed commands only. Hooks, MCP servers and plugins
+still get the full environment Claude Code was started from, so
+start Claude Code from a shell that does not hold secrets the
+session does not need.
 
 `sandbox.network.strictAllowlist: true` makes the sandbox refuse
 hosts outside the allowlist without asking. Claude Code reads it only

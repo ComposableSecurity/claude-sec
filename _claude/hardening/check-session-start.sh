@@ -124,7 +124,8 @@ ones you confirm.
 
 Optional layers (native workspace boundary, security-guidance
 plugin, Bash review prompt, MCP audit prompt, home credential
-stores) are enabled with claude-sec configure.
+stores, credential environment variables) are enabled with
+claude-sec configure.
 
 If you enable the security-guidance plugin, also run the
 /claude-sec-generate-security-guidance skill afterwards — it

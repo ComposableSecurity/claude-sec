@@ -9,7 +9,8 @@
 #   configure      Interactively enable or disable optional security
 #                  features (the native workspace boundary, the
 #                  security-guidance plugin, the Bash review prompt, the
-#                  MCP audit prompt, home credential stores) by merging
+#                  MCP audit prompt, home credential stores, credential
+#                  environment variables) by merging
 #                  snippets from this checkout's _claude/hardening/features/
 #                  into ./.claude/settings.json, or removing what a snippet
 #                  added. `configure status` lists the features and their
