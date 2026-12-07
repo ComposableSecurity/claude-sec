@@ -20,6 +20,11 @@
 #                  entries already in those lists. Idempotent. Requires python3.
 #   scan           Find credential-shaped files in the project, add the
 #                  ones you confirm to the deny list and run update-paths.
+#   network        Show or switch the network mode of sandboxed commands:
+#                  lock (no network), ask (Claude Code asks per host) or
+#                  allowlist (only hosts allowed in trusted settings;
+#                  needs sandbox.network.strictAllowlist in user or
+#                  managed settings). Requires python3.
 #   guidance       Review the claude-security-guidance.md draft at the
 #                  project root and install it into ./.claude/ (or keep
 #                  an empty, locked file if it is not accepted).
@@ -161,6 +166,12 @@ ${C_BOLD}SUBCOMMANDS${C_RESET}
                    certificates, tokens, ...), add the ones you confirm to
                    ${C_DIM}deny-workspace-paths.txt${C_RESET} and run ${C_DIM}update-paths${C_RESET}. Re-run it
                    when new secret files appear; only new ones are offered.
+    ${C_GREEN}network${C_RESET}        ${C_DIM}network status${C_RESET} shows the network mode of sandboxed
+                   commands; ${C_DIM}network lock${C_RESET} | ${C_DIM}ask${C_RESET} | ${C_DIM}allowlist${C_RESET} switches it.
+                   lock: no network. ask: Claude Code asks you per host.
+                   allowlist: only hosts allowed in your user or managed
+                   settings (needs ${C_DIM}sandbox.network.strictAllowlist${C_RESET} there).
+                   Takes effect in the next Claude Code session.
     ${C_GREEN}guidance${C_RESET}       Show the ${C_DIM}claude-security-guidance.md${C_RESET} draft written by
                    the guidance skill and, after you confirm it, install it
                    into ${C_DIM}./.claude/${C_RESET}. Without a confirmed draft an empty,
@@ -199,9 +210,15 @@ cmd_dot() {
         _upgrade_existing "$src" "$dest"
         ok "template upgraded in $dest"
     else
+        command -v python3 >/dev/null 2>&1 || \
+            die "python3 is required (the file-access hook runs on it) but was not found on PATH"
         step "copying template into $dest"
         cp -R "$src" "$dest"
-        ok "template installed to $dest"
+        # A new project starts without network access for sandboxed
+        # commands; `claude-sec network` (or configure) changes it.
+        _network_apply "$dest/settings.json" lock >/dev/null || \
+            die "could not set the network mode in $dest/settings.json"
+        ok "template installed to $dest (network mode: lock)"
     fi
     check_claude_version
     printf '\n'
@@ -452,6 +469,9 @@ cmd_configure() {
     rm -f "$backup"
     ok "configuration complete ($enabled_count enabled)"
 
+    printf '\n'
+    _network_choose "$dest_settings"
+
     if _plugin_enabled "$dest_settings"; then
         _guidance_lock "$PWD/$DEST_NAME"
     fi
@@ -567,6 +587,220 @@ PYEOF
     if grep -qE '^[^[:space:]#]' "$deny_paths_file" 2>/dev/null; then
         cmd_update_paths
     fi
+}
+
+# ---------- network modes ----------
+#
+# The mode is the "*" entry in sandbox.network.deniedDomains of the
+# project settings (lock) together with sandbox.network.strictAllowlist
+# in trusted settings (allowlist). Claude Code ignores strictAllowlist
+# in project settings, so claude-sec only reads it from user and
+# managed settings and never writes those files.
+
+# Managed settings files that may set strictAllowlist.
+MANAGED_SETTINGS_FILES=(
+    "/etc/claude-code/managed-settings.json"
+    "/Library/Application Support/ClaudeCode/managed-settings.json"
+)
+
+# Helper: print "<source>" if strictAllowlist is true in user or managed
+# settings, nothing otherwise.
+_strict_allowlist_source() {
+    python3 - "$HOME/.claude/settings.json" "${MANAGED_SETTINGS_FILES[@]}" <<'PYEOF'
+import json, sys
+for path in sys.argv[1:]:
+    try:
+        with open(path, encoding="utf-8") as f:
+            s = json.load(f)
+    except Exception:
+        continue
+    net = ((s.get("sandbox") or {}).get("network") or {}) if isinstance(s, dict) else {}
+    if isinstance(net, dict) and net.get("strictAllowlist") is True:
+        print(path)
+        break
+PYEOF
+}
+
+# Helper: set the network mode in settings file $1 to $2. Only the "*"
+# entry of sandbox.network.deniedDomains is added or removed; every
+# other entry stays. Prints "changed" or "unchanged".
+_network_apply() {
+    python3 - "$1" "$2" <<'PYEOF'
+import json, os, sys, tempfile
+dest, mode = sys.argv[1], sys.argv[2]
+with open(dest, encoding="utf-8") as f:
+    settings = json.load(f)
+net = settings.setdefault("sandbox", {}).setdefault("network", {})
+if not isinstance(net, dict):
+    sys.exit("error: sandbox.network is not an object")
+denied = net.setdefault("deniedDomains", [])
+if not isinstance(denied, list):
+    sys.exit("error: sandbox.network.deniedDomains is not an array")
+before = list(denied)
+if mode == "lock":
+    if "*" not in denied:
+        denied.insert(0, "*")
+else:
+    denied[:] = [d for d in denied if d != "*"]
+if denied == before:
+    print("unchanged")
+    sys.exit(0)
+fd, tmp = tempfile.mkstemp(dir=os.path.dirname(dest), prefix=".settings.", suffix=".tmp")
+with os.fdopen(fd, "w", encoding="utf-8") as f:
+    json.dump(settings, f, indent=2)
+    f.write("\n")
+os.chmod(tmp, os.stat(dest).st_mode & 0o777)
+os.replace(tmp, dest)
+print("changed")
+PYEOF
+}
+
+# Helper: print the current mode for settings file $1.
+_network_mode() {
+    local locked
+    locked="$(python3 - "$1" <<'PYEOF'
+import json, sys
+try:
+    with open(sys.argv[1], encoding="utf-8") as f:
+        s = json.load(f)
+    denied = s["sandbox"]["network"]["deniedDomains"]
+except Exception:
+    denied = []
+print("yes" if isinstance(denied, list) and "*" in denied else "no")
+PYEOF
+)"
+    if [ "$locked" = yes ]; then
+        printf 'lock\n'
+    elif [ -n "$(_strict_allowlist_source)" ]; then
+        printf 'allowlist\n'
+    else
+        printf 'ask\n'
+    fi
+}
+
+# Helper: list allowedDomains and WebFetch(domain:...) allow rules found
+# in settings file $1, one per line.
+_allowed_hosts() {
+    python3 - "$1" <<'PYEOF'
+import json, sys
+try:
+    with open(sys.argv[1], encoding="utf-8") as f:
+        s = json.load(f)
+except Exception:
+    sys.exit(0)
+if not isinstance(s, dict):
+    sys.exit(0)
+net = (s.get("sandbox") or {}).get("network") or {}
+for d in net.get("allowedDomains") or []:
+    print(d)
+for rule in (s.get("permissions") or {}).get("allow") or []:
+    if isinstance(rule, str) and rule.startswith("WebFetch(domain:") and rule.endswith(")"):
+        print(rule[len("WebFetch(domain:"):-1])
+PYEOF
+}
+
+_network_status() {
+    local settings="$1" mode source f hosts
+    mode="$(_network_mode "$settings")"
+    source="$(_strict_allowlist_source)"
+    info "network mode for sandboxed commands: ${C_BOLD}$mode${C_RESET}"
+    case "$mode" in
+        lock)      note "  \"*\" is in sandbox.network.deniedDomains: no host is reachable and nothing is asked" ;;
+        ask)       note "  hosts that are not allowed make Claude Code ask you (\"Yes\" lasts for the session)" ;;
+        allowlist) note "  hosts outside the allowlist in $source are refused without asking" ;;
+    esac
+    if [ -n "$source" ]; then
+        note "  strictAllowlist: on ($source)"
+        hosts="$(_allowed_hosts "$source")"
+        if [ -n "$hosts" ]; then
+            note "  allowed there:"; printf '%s\n' "$hosts" | sed 's/^/      /' | cat -v
+        else
+            note "  allowed there: none"
+        fi
+    else
+        note "  strictAllowlist: off (not set in ~/.claude/settings.json or managed settings)"
+    fi
+    for f in "$settings" "$PWD/$DEST_NAME/settings.local.json"; do
+        hosts="$(_allowed_hosts "$f")"
+        [ -n "$hosts" ] || continue
+        if [ "$mode" = ask ]; then
+            warn "allowed without asking by ${f#$PWD/}:"
+        else
+            note "  listed in ${f#$PWD/} (no effect in $mode mode):"
+        fi
+        printf '%s\n' "$hosts" | sed 's/^/      /' | cat -v
+    done
+}
+
+# Helper: switch settings file $1 to mode $2, with the checks a mode needs.
+_network_switch() {
+    local settings="$1" mode="$2" source result
+    if [ "$mode" = allowlist ]; then
+        source="$(_strict_allowlist_source)"
+        if [ -z "$source" ]; then
+            warn "allowlist mode needs sandbox.network.strictAllowlist: true in ~/.claude/settings.json"
+            warn "(or managed settings); Claude Code ignores it in project settings"
+            note "add this to ~/.claude/settings.json yourself, with the hosts you need:"
+            cat <<'EOF'
+      {
+        "sandbox": {
+          "network": {
+            "strictAllowlist": true,
+            "allowedDomains": ["registry.npmjs.org"]
+          }
+        }
+      }
+EOF
+            note "then run 'claude-sec network allowlist' again; the mode was not changed"
+            return 1
+        fi
+    fi
+    result="$(_network_apply "$settings" "$mode")" || die "could not update $settings"
+    if [ "$result" = changed ]; then
+        ok "network mode set to $mode (takes effect in the next Claude Code session)"
+    else
+        ok "network mode is already $mode"
+    fi
+}
+
+# Helper: ask for a mode during configure.
+_network_choose() {
+    local settings="$1" current default ans
+    current="$(_network_mode "$settings")"
+    if [ -n "$(_strict_allowlist_source)" ]; then default=allowlist; else default=lock; fi
+    printf '%s %sNetwork mode for sandboxed commands%s (current: %s)\n' "$TAG" "$C_BOLD" "$C_RESET" "$current"
+    note "   lock: no network access, nothing is asked (recommended without strictAllowlist)"
+    note "   ask: Claude Code asks you before a command reaches a new host"
+    note "   allowlist: only hosts allowed in your user or managed settings"
+    note "              (needs sandbox.network.strictAllowlist there; recommended when set)"
+    while :; do
+        printf '%s %s? %schoose lock, ask or allowlist [%s]: ' "$TAG" "$C_YELLOW" "$C_RESET" "$default"
+        read -r ans || ans=""
+        [ -n "$ans" ] || ans="$default"
+        case "$ans" in
+            lock|ask) _network_switch "$settings" "$ans"; return 0 ;;
+            allowlist) _network_switch "$settings" allowlist && return 0 ;;
+            *) warn "unknown mode: $ans" ;;
+        esac
+        # A failed allowlist switch falls back to asking again with lock
+        # as the safe default.
+        default=lock
+    done
+}
+
+# `network`: show or switch the network mode.
+cmd_network() {
+    local settings="$PWD/$DEST_NAME/settings.json"
+    [ -f "$settings" ] || \
+        die "no $DEST_NAME/settings.json found in current directory, run 'claude-sec .' first"
+    command -v python3 >/dev/null 2>&1 || \
+        die "python3 is required for 'network' but was not found on PATH"
+    case "${1:-status}" in
+        status) _network_status "$settings" ;;
+        lock|ask) _network_switch "$settings" "$1" ;;
+        allowlist) _network_switch "$settings" allowlist || exit 1 ;;
+        *) die "usage: claude-sec network [status|lock|ask|allowlist]" ;;
+    esac
 }
 
 # Helper: succeed if the security-guidance plugin is enabled in $1.
@@ -1049,6 +1283,7 @@ main() {
         configure)        cmd_configure "$@" ;;
         update-paths)     cmd_update_paths "$@" ;;
         scan)             cmd_scan "$@" ;;
+        network)          cmd_network "$@" ;;
         guidance)         cmd_guidance "$@" ;;
         update)           cmd_update "$@" ;;
         self-install)     cmd_self_install "$@" ;;

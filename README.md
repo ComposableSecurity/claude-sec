@@ -6,7 +6,8 @@ project with a single command — `claude-sec .` (see
 does four things:
 
 1. Ships a defensive `.claude/settings.json` that enables Claude Code's
-   sandbox, blocks network access by default, denies `WebFetch` /
+   sandbox, starts new projects without network access for sandboxed
+   commands (switchable with `claude-sec network`), denies `WebFetch` /
    `WebSearch`, and denies the file tools on common secret file names
    (`.env`, private keys, certificates, token files) anywhere in the
    project.
@@ -93,10 +94,11 @@ with `.claude/`. Upgrading needs `python3`.
 
 | Subcommand | What it does |
 | --- | --- |
-| `claude-sec .` | Drops a minimal **security floor** into `./.claude` (sandbox, permissions, file-access hook, SessionStart nudge). Optional layers are **not** included here. If `./.claude` already exists it is upgraded in place: backup first, policy files and extra settings kept (see above). Then offers `claude-sec configure` and `claude-sec scan`. |
+| `claude-sec .` | Drops a minimal **security floor** into `./.claude` (sandbox, permissions, file-access hook, SessionStart nudge). Optional layers are **not** included here. A fresh install starts in network mode `lock`. If `./.claude` already exists it is upgraded in place: backup first, policy files, extra settings and the network mode kept (see above). Then offers `claude-sec configure` and `claude-sec scan`. Requires `python3`. |
 | `claude-sec configure` | Interactively walks each optional layer (native workspace boundary, security-guidance plugin, Bash review prompt, MCP audit prompt) read from this checkout's `_claude/hardening/features/` (not from the project) and merges the chosen ones into `./.claude/settings.json`. A snippet that would change a value of the security floor or replace a floor hook is refused. Idempotent — safe to re-run. Requires `python3`. |
 | `claude-sec guidance` | Shows the `claude-security-guidance.md` draft at the project root (written by the guidance skill) and, after you confirm it, installs it as `./.claude/claude-security-guidance.md`, where the security-guidance plugin reads it. If you do not confirm, the installed file stays as it was (an empty file if there was none). Either way both guidance files the plugin reads (`claude-security-guidance.md` and `claude-security-guidance.local.md` in `./.claude/`) exist and are added to `sandbox.filesystem.denyWrite`. See [Step 4](#step-4--claude-sec-generate-security-guidance-and-claude-sec-guidance-optional). Requires `python3`. |
 | `claude-sec scan` | Deterministic scan of the project for credential-shaped files and directories (`.env` and `.env.*` except templates such as `.env.example`, `*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.jks`, `*.keystore`, `*.kdbx`, SSH private keys, `.netrc`, `.npmrc`, `.pypirc`, `.htpasswd`, `.git-credentials`, `*.tfstate`, `credentials*.json`, `service-account*.json`, `*.ovpn`, and `secrets/`, `.secrets/`, `private_keys/` directories). Skips `.git`, `.claude`, `node_modules` and virtualenvs. Lists only paths the deny list does not cover yet, appends them to `./.claude/hardening/deny-workspace-paths.txt` after you confirm, then runs `update-paths`. Re-run it when new secret files appear. Requires `python3`. |
+| `claude-sec network [status\|lock\|ask\|allowlist]` | Shows or switches the network mode of sandboxed commands by adding or removing only the `"*"` entry of `sandbox.network.deniedDomains`. `allowlist` requires `sandbox.network.strictAllowlist: true` in user or managed settings and refuses otherwise. See [Network modes](#network-modes). Requires `python3`. |
 | `claude-sec update-paths` | Checks every active rule (no wildcards, no `..` leaving the project; it stops without changes otherwise), then mirrors every active rule from `./.claude/hardening/deny-workspace-paths.txt` (normalized, plus the real path of entries that go through a symlink) into `sandbox.filesystem.denyRead` and `sandbox.filesystem.denyWrite`, and as `Read(...)` / `Edit(...)` rules into `permissions.deny`, in `./.claude/settings.json`. Set-style merge: adds missing rules, never removes existing entries (so user-added external paths like `~/.ssh/` survive re-runs). Idempotent. Requires `python3`. |
 | `claude-sec update` | `git pull --ff-only` inside the cloned repo. |
 | `claude-sec self-install` | Symlinks the script into `$CLAUDE_SEC_BIN_DIR/claude-sec` so it works from any directory. **Does not clone or move the repo** — the symlink resolves back through to it. |
@@ -149,6 +151,9 @@ layer and asks y/n:
 - the MCP audit prompt (`hooks.PreToolUse[mcp__.*]`)
 - home credential stores in `sandbox.filesystem.denyRead`
   (recommended, so the prompt defaults to yes)
+
+and then asks for the [network mode](#network-modes) (`lock`, `ask`
+or `allowlist`).
 
 Whatever you say "yes" to is merged into `.claude/settings.json`.
 Anything you decline is simply left out. The merge is idempotent —
@@ -435,16 +440,22 @@ This section documents every parameter used in `.claude/settings.json`.
 
 ### `sandbox.network.deniedDomains`
 
-- **Value:** `["*"]`
+- **Value:** `[]` in the template. `claude-sec .` adds `"*"` on a
+  fresh install (network mode `lock`); `claude-sec network`
+  adds or removes only that entry (see
+  [Network modes](#network-modes)).
 - **Controls:** Denylist of network destinations for sandboxed
   commands. A bare `"*"` means deny-all. This is stated in the
   settings schema that ships inside Claude Code ("Unlike
   allowedDomains, a bare "*" is accepted here (deny-all)"; checked in
   2.1.294 to 2.1.336), not in the public docs. An entry may carry a
   `:port` suffix (`"*:22"` denies port 22 only).
-- **Why:** Default deny everything. A deny entry wins over every
-  allow entry from any settings source, so with `"*"` no host is
-  reachable from sandboxed commands and Claude Code does not ask.
+- **Why:** New projects deny everything. A deny entry wins over
+  every allow entry from any settings source, so with `"*"` no host
+  is reachable from sandboxed commands and Claude Code does not ask.
+  `"*"` is not part of the security floor itself, so that the user
+  can choose a different network mode; an upgrade keeps the mode
+  the project already has.
 
 ### `sandbox.network.allowUnixSockets`
 
@@ -733,6 +744,46 @@ domains have to be listed in the same trusted source, for example:
 ```
 
 This only matters once `"*"` is removed from `deniedDomains`.
+
+### Network modes
+
+`claude-sec network` shows and switches how sandboxed commands may
+use the network:
+
+| Mode | What claude-sec sets | Behavior |
+| --- | --- | --- |
+| `lock` (fresh install) | `"*"` in `sandbox.network.deniedDomains` | No host is reachable; Claude Code does not ask. Overrides every allow entry, including hosts approved earlier, so it also works as a kill switch. |
+| `ask` | removes only `"*"` | A host that is not allowed makes Claude Code ask you. "Yes" allows it for the session, "Yes, and don't ask again" saves a `WebFetch(domain:...)` allow rule to `.claude/settings.local.json`. |
+| `allowlist` | removes only `"*"` | Only hosts allowed in your user or managed settings are reachable; others are refused without asking. Needs `sandbox.network.strictAllowlist: true` in `~/.claude/settings.json` or managed settings (see above); claude-sec checks for it and never writes those files. |
+
+```bash
+claude-sec network status        # current mode, strictAllowlist source, allowed hosts
+claude-sec network lock          # or: ask, allowlist
+```
+
+`claude-sec configure` asks for the mode at the end. It suggests
+`allowlist` when `strictAllowlist` is set and `lock` otherwise. Other
+entries in `deniedDomains` and `allowedDomains` are never touched. A
+change takes effect in the next Claude Code session.
+
+Things to keep in mind:
+
+- In `ask` mode, `allowedDomains` entries and `WebFetch(domain:...)`
+  allow rules in the project's `.claude/settings.json` and
+  `.claude/settings.local.json` are allowed without asking, so a
+  repository can ship its own entries. `claude-sec network status`
+  lists them.
+- Frequent prompts invite approving without reading, and an approved
+  host can itself carry data out (for example a code hosting site).
+- claude-sec detects `strictAllowlist` in `~/.claude/settings.json`,
+  `/etc/claude-code/managed-settings.json` and
+  `/Library/Application Support/ClaudeCode/managed-settings.json`.
+  Managed settings delivered another way (drop-in directory, MDM,
+  server-managed) are not seen, so `status` may report `ask` where
+  Claude Code actually enforces the allowlist.
+- The bare `WebFetch` rule in `permissions.deny` does not affect these
+  modes: only `WebFetch(domain:...)` rules feed the sandbox domain
+  lists.
 
 ## Hook behavior and path policy
 

@@ -16,7 +16,7 @@
     },
     "network": {
       "allowedDomains": [],
-      "deniedDomains": ["*"],
+      "deniedDomains": [],
       "allowUnixSockets": [],
       "allowAllUnixSockets": false,
       "allowLocalBinding": false,

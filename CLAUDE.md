@@ -10,8 +10,8 @@ as active config while we are working on the tool itself.
 The hardening scope is:
 
 - `claude-sec` (the installer + configurator script at the repo
-  root; provides `.`, `configure`, `scan`, `update-paths`,
-  `guidance`, `update`, `self-install`)
+  root; provides `.`, `configure`, `scan`, `network`,
+  `update-paths`, `guidance`, `update`, `self-install`)
 - `_claude/settings.json` (the **security floor** —
   `claude-sec .` copies it to `.claude/settings.json` at install
   time. Holds only the core floor; optional features are added by
@@ -177,6 +177,16 @@ more than one hard link.
   - Do not flip `sandbox.allowUnsandboxedCommands` to `true`.
   - Do not remove `WebFetch` / `WebSearch` from `permissions.deny`
     unless replaced with an equally strict control.
+  - Network mode: the `"*"` entry in
+    `sandbox.network.deniedDomains` is the `lock` mode and is not
+    part of the floor template. `claude-sec .` must add it on a
+    fresh install, so a new project never starts with network
+    access, and an upgrade must keep the mode the project has.
+    Only `claude-sec network` (and `configure`, which calls it) may
+    add or remove that entry, and it must not touch any other
+    entry. `allowlist` mode requires `strictAllowlist` in user or
+    managed settings; claude-sec only reads those files and never
+    writes them.
   - Do not switch `permissions.defaultMode` to `bypassPermissions`.
   - Do not change `permissions.disableBypassPermissionsMode` or
     `permissions.disableAutoMode` away from `"disable"`, and keep
