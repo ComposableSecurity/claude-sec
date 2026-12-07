@@ -976,8 +976,33 @@ The path-policy semantics, the contents of `allow-paths.txt` and
 [`.claude/hardening/README.md`](_claude/hardening/README.md). Look
 there when changing hook behavior or policy files.
 
+## Tests
+
+The tests use only the Python standard library. Run them from the
+repository root:
+
+```bash
+python3 -m unittest discover -s tests
+```
+
+- `tests/test_hook.py` feeds the file-access hook PreToolUse events
+  in a temporary project: the policy order, the `.claude/` read
+  exceptions, case and Unicode handling, symlinks, hard links,
+  malformed input and the wrapper's interpreter lookup.
+- `tests/test_cli.py` runs `claude-sec` in temporary projects with
+  a temporary `HOME` and a stand-in `claude`: install and upgrade,
+  `configure`, `update-paths`, `scan`, `network`, `doctor`, `run`,
+  and `update` against a local repository with throwaway signing
+  keys (needs `git` and `ssh-keygen`).
+- `tests/test_e2e.py` starts the real Claude Code and checks on disk
+  that blocked writes did not happen and that blocked reads did not
+  reach the model. It calls the model, so it only runs with
+  `CLAUDE_SEC_E2E=1` and a logged-in `claude`.
+
 ## Maintenance
 
+- When you change behavior, update or add the tests in `tests/` in
+  the same change.
 - When you change `.claude/settings.json`, update the **Settings
   reference** section above in the same change.
 - When you change hook scripts or policy files, update

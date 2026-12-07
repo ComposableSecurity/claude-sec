@@ -35,6 +35,8 @@ The hardening scope is:
 - `_claude/skills/claude-sec-generate-security-guidance/SKILL.md`
   (drafts `claude-security-guidance.md` at the project root; gated
   on the `security-guidance` plugin being enabled)
+- `tests/` (standard-library `unittest` suite for the hook and
+  `claude-sec`; `test_e2e.py` runs only with `CLAUDE_SEC_E2E=1`)
 - `README.md` (root)
 - `CLAUDE.md` (this file)
 - `claude-security-guidance.md` (root **of the consumer project**,
@@ -75,6 +77,13 @@ related documentation in the **same change**:
   each toggle (so the user can tell what `claude-sec configure`
   adds) and `_claude/hardening/features/README.md` (which
   documents the file format and merge semantics).
+- If you change the hook, the floor, a feature snippet or
+  `claude-sec`, update or add the matching tests in `tests/` and run
+  `python3 -m unittest discover -s tests`. Tests must not depend on
+  the user's own settings or git configuration (temporary `HOME`,
+  stand-in `claude`), and must not call the model unless
+  `CLAUDE_SEC_E2E=1` is set. Update the **Tests** section of root
+  `README.md` when the suite changes shape.
 - If you change `CLAUDE.md` or root `README.md`, keep them consistent
   with each other and with the actual code.
 
@@ -344,3 +353,4 @@ more than one hard link.
 | Deny-paths skill (Phase 2 of first-run setup) | `_claude/skills/claude-sec-fill-deny-paths/SKILL.md` | Root `README.md` **First-time setup** section |
 | Security-guidance skill (drafts `claude-security-guidance.md`) | `_claude/skills/claude-sec-generate-security-guidance/SKILL.md` | Root `README.md` **First-time setup** section |
 | Installer / configurator behavior (subcommands, merge semantics) | `claude-sec` (and `_claude/hardening/features/README.md` if merge rules change) | Root `README.md` **Installing into a project** section |
+| Tests | `tests/test_hook.py`, `tests/test_cli.py`, `tests/test_e2e.py` (helpers in `tests/helpers.py`) | Root `README.md` **Tests** section |
