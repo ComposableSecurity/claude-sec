@@ -57,7 +57,7 @@ git -c gpg.format=ssh -c gpg.ssh.allowedSignersFile=release-signers \
 cd ~/some-project
 claude-sec .                               # drop the security floor into ./.claude, optionally configure additional layers,
                                            # and scan for secret files (claude-sec scan) before the first session
-# then open Claude Code in this project; optionally run:
+# then start Claude Code in this project with `claude-sec run` (or `claude`); optionally run:
 #   /claude-sec-fill-deny-paths               (AI scan; proposes entries, add them with claude-sec scan)
 #   /claude-sec-generate-security-guidance    (only if you enabled the plugin)
 # after editing the deny list by hand, back in your terminal:
@@ -132,11 +132,14 @@ with `.claude/`. Upgrading needs `python3`.
 | `claude-sec update` | Moves the cloned repo to the newest release tag after checking its signature against `release-signers` of the installed version, showing the changes and asking (see above). `--branch` fast-forwards the current branch instead, unverified. Requires `git` and `ssh-keygen`. |
 | `claude-sec version` | Shows the release (or commit) the cloned repo is on and whether its tag signature matches `release-signers`. |
 | `claude-sec doctor` | Read-only check of the configuration in effect for the project in the current directory. See [Checking a project](#checking-a-project). Exits 1 if any check fails. Requires `python3`. |
+| `claude-sec run [--force] [--keep NAME]... [-- <claude arguments>]` | Runs `doctor`, then starts `claude` with a minimal environment. See [Starting Claude Code](#starting-claude-code). |
 | `claude-sec self-install` | Symlinks the script into `$CLAUDE_SEC_BIN_DIR/claude-sec` so it works from any directory. **Does not clone or move the repo** — the symlink resolves back through to it. |
 
 Defaults (overridable via env vars):
 
 - `CLAUDE_SEC_BIN_DIR` — `~/.local/bin`.
+- `CLAUDE_SEC_RUN_KEEP`: extra variable names `claude-sec run`
+  passes to Claude Code (space separated, empty by default).
 
 Claude Code version check: the security floor needs Claude Code
 2.1.295 or newer (for the hook `onFailure` key). `claude-sec .`
@@ -182,6 +185,34 @@ for each check and exits 1 if anything failed, so it can run in CI:
 Settings delivered as managed settings other than the files listed
 in [Network modes](#network-modes), and options given on the
 `claude` command line, are not seen.
+
+### Starting Claude Code
+
+`claude-sec run` starts Claude Code in the current project after two
+steps:
+
+1. It runs `claude-sec doctor` and prints its warnings and failures.
+   If a check fails, it stops without starting Claude Code;
+   `--force` starts it anyway.
+2. It starts `claude` with only these environment variables:
+   `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `TERM`, `COLORTERM`,
+   `TERM_PROGRAM`, `TERM_PROGRAM_VERSION`, `LANG`, `LANGUAGE`,
+   `LC_*`, `TZ`, `TMPDIR`, `XDG_*`, `NO_COLOR`, `EDITOR`, `VISUAL`,
+   `ANTHROPIC_*`, `CLAUDE_*`, the proxy variables (`HTTP_PROXY`,
+   `HTTPS_PROXY`, `NO_PROXY` and their lower-case forms) and
+   `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE`, `SSL_CERT_DIR`. Every
+   other variable (cloud and registry tokens, `SSH_AUTH_SOCK`,
+   `NODE_OPTIONS`, ...) is dropped, and the names, never the
+   values, are printed. Claude Code and every command it starts
+   then cannot see them.
+
+Pass another variable with `--keep NAME` (repeatable) or list names
+in `CLAUDE_SEC_RUN_KEEP` in your shell profile. The list is not read
+from the project, so a repository cannot widen it. Arguments after
+`--` go to `claude` unchanged, for example
+`claude-sec run -- --resume`. Once Claude Code runs, `claude-sec`
+is no longer involved. Starting `claude` directly still works; it
+just skips both steps.
 
 ## First-time setup
 

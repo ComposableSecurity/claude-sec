@@ -11,7 +11,7 @@ The hardening scope is:
 
 - `claude-sec` (the installer + configurator script at the repo
   root; provides `.`, `configure`, `scan`, `network`,
-  `update-paths`, `guidance`, `update`, `version`, `doctor`,
+  `update-paths`, `guidance`, `update`, `version`, `doctor`, `run`,
   `self-install`)
 - `release-signers` (SSH keys allowed to sign release tags)
 - `_claude/settings.json` (the **security floor** —
@@ -309,6 +309,11 @@ more than one hard link.
     do not exist). Keep its floor check reading the floor template
     from the checkout, so a new floor value is checked without
     changing doctor.
+  - `claude-sec run` must not start Claude Code when `doctor`
+    fails unless the user passes `--force`. It passes only the
+    variables in its built-in list plus names the user gives with
+    `--keep` or `CLAUDE_SEC_RUN_KEEP`; never read extra names from
+    the project and never print variable values.
   - Do not change the `.sh` wrapper's missing-Python behavior from
     "fail closed" to "fail open". A host without Python must not
     silently bypass the policy.

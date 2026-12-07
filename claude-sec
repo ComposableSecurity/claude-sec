@@ -43,6 +43,10 @@
 #                  user and managed settings, installed files, deny list
 #                  mirror, a live hook test and whether the sandbox can
 #                  start. Exits 1 if a check fails. Requires python3.
+#   run            Run doctor, then start Claude Code with a minimal
+#                  environment (`run --force` starts it even if a check
+#                  fails; `--keep NAME` passes another variable;
+#                  arguments after `--` go to claude).
 #   self-install   Symlink this script into $CLAUDE_SEC_BIN_DIR so it's
 #                  available as `claude-sec` on $PATH. The script
 #                  stays in the cloned repo; updates flow through it.
@@ -50,6 +54,7 @@
 #
 # Environment overrides:
 #   CLAUDE_SEC_BIN_DIR   where to symlink the binary (default below)
+#   CLAUDE_SEC_RUN_KEEP  extra variable names `run` passes to claude
 #
 set -euo pipefail
 
@@ -200,6 +205,10 @@ ${C_BOLD}SUBCOMMANDS${C_RESET}
     ${C_GREEN}doctor${C_RESET}         Check the configuration in effect for this project (read-only):
                    floor values, overrides that weaken it, installed files, deny
                    list mirror, a live hook test and the sandbox. Exits 1 on failure.
+    ${C_GREEN}run${C_RESET}            Run ${C_DIM}doctor${C_RESET}, then start ${C_DIM}claude${C_RESET} with a minimal environment
+                   (cloud tokens and other secrets in your shell are not passed).
+                   ${C_DIM}run --force${C_RESET} starts it even if a check fails; ${C_DIM}--keep NAME${C_RESET}
+                   passes another variable; arguments after ${C_DIM}--${C_RESET} go to claude.
     ${C_GREEN}self-install${C_RESET}   Symlink this script into ${C_DIM}BIN_DIR${C_RESET} so 'claude-sec'
                    works from any directory. Does ${C_BOLD}not${C_RESET} clone or move
                    the repo; you keep it wherever you cloned it.
@@ -208,6 +217,7 @@ ${C_BOLD}SUBCOMMANDS${C_RESET}
 ${C_BOLD}ENVIRONMENT${C_RESET}
     ${C_YELLOW}CLAUDE_SEC_BIN_DIR${C_RESET}   where to place the symlink
                          (default: ${C_DIM}$BIN_DIR${C_RESET})
+    ${C_YELLOW}CLAUDE_SEC_RUN_KEEP${C_RESET}  extra variable names 'run' passes to claude
     ${C_YELLOW}NO_COLOR${C_RESET}             set to disable ANSI colors
 EOF
 }
@@ -2085,6 +2095,97 @@ _doctor_sandbox() {
     esac
 }
 
+# ---------- run ----------
+
+# Variables `run` passes to Claude Code. Names ending in * are prefixes.
+# Everything else in the environment (cloud and registry tokens, SSH
+# agent socket, ...) is dropped, so neither Claude Code nor the commands
+# it starts can see it.
+RUN_KEEP_ENV="PATH HOME USER LOGNAME SHELL TERM COLORTERM TERM_PROGRAM
+TERM_PROGRAM_VERSION LANG LANGUAGE LC_* TZ TMPDIR XDG_* NO_COLOR EDITOR
+VISUAL ANTHROPIC_* CLAUDE_* HTTP_PROXY HTTPS_PROXY NO_PROXY http_proxy
+https_proxy no_proxy NODE_EXTRA_CA_CERTS SSL_CERT_FILE SSL_CERT_DIR"
+
+# `run`: check the project with doctor, then start Claude Code with a
+#        minimal environment.
+#
+#   run [--force] [--keep NAME]... [-- <claude arguments>]
+cmd_run() {
+    local usage="usage: claude-sec run [--force] [--keep NAME]... [-- <claude arguments>]"
+    local force=0 extra="${CLAUDE_SEC_RUN_KEEP:-}"
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --force) force=1; shift ;;
+            --keep)
+                [ $# -ge 2 ] || die "$usage"
+                extra="$extra $2"; shift 2 ;;
+            --) shift; break ;;
+            *) die "$usage" ;;
+        esac
+    done
+
+    # The name lists are split on whitespace below; no file name
+    # expansion of LC_* and the like.
+    set -f
+    local name
+    for name in $extra; do
+        case "$name" in
+            [A-Za-z_]*) ;;
+            *) die "not a variable name: $name" ;;
+        esac
+        case "$name" in
+            *[!A-Za-z0-9_]*) die "not a variable name: $name" ;;
+        esac
+    done
+
+    local claude_bin
+    claude_bin="$(command -v claude)" || die "claude was not found on PATH"
+
+    step "checking the project with 'claude-sec doctor'"
+    local report rc=0
+    report="$(NO_COLOR=1 "$SCRIPT_DIR/$BIN_NAME" doctor 2>&1)" || rc=$?
+    if [ "$rc" -ne 0 ]; then
+        printf '%s\n' "$report" | grep -E '^claude-sec +(FAIL|warn) ' >&2 || \
+            printf '%s\n' "$report" >&2
+        if [ "$force" -eq 0 ]; then
+            die "doctor found problems, not starting Claude Code (fix them, or use 'claude-sec run --force')"
+        fi
+        warn "starting anyway (--force)"
+    else
+        printf '%s\n' "$report" | grep -E '^claude-sec +warn ' || true
+        ok "doctor found no problems"
+    fi
+
+    # Build the environment from the allowed names.
+    local keep_list="$RUN_KEEP_ENV $extra" pattern keep
+    local -a env_args=()
+    local dropped=""
+    while IFS= read -r name; do
+        keep=0
+        for pattern in $keep_list; do
+            # shellcheck disable=SC2254  # pattern match is intended
+            case "$name" in
+                $pattern) keep=1; break ;;
+            esac
+        done
+        if [ "$keep" -eq 1 ]; then
+            env_args+=("$name=${!name}")
+        else
+            dropped="$dropped $name"
+        fi
+    done <<EOF
+$(compgen -e | sort)
+EOF
+
+    if [ -n "$dropped" ]; then
+        note "not passed to Claude Code:$dropped"
+        note "pass one with --keep NAME, or list names in CLAUDE_SEC_RUN_KEEP"
+    fi
+    set +f
+    step "starting $claude_bin"
+    exec env -i "${env_args[@]}" "$claude_bin" "$@"
+}
+
 # `self-install` — symlink this script into BIN_DIR
 cmd_self_install() {
     mkdir -p "$BIN_DIR"
@@ -2127,6 +2228,7 @@ main() {
         update)           cmd_update "$@" ;;
         version)          cmd_version "$@" ;;
         doctor)           cmd_doctor "$@" ;;
+        run)              cmd_run "$@" ;;
         self-install)     cmd_self_install "$@" ;;
         help|-h|--help)   usage ;;
         *)
