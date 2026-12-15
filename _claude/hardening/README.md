@@ -5,12 +5,13 @@ restricts which paths Claude Code's file tools (`Read`, `Write`, `Edit`,
 `MultiEdit`, `NotebookEdit`) and search tools (`Grep`, `Glob`) are
 allowed to touch in this project.
 
-`.claude/settings.json` also registers two separate `"type":
-"prompt"` PreToolUse hooks — one for `mcp__.*` (MCP tool review via
-the `@hardener-audit-mcp` skill) and one for `Bash` (review whether
-the shell command touches paths the file-access policy would
-block). Those entries are documented in the root [`README.md`
-settings reference](../../README.md#hookspretoolse1--mcp-review-prompt);
+`claude-sec configure` can also add two optional `"type": "prompt"`
+PreToolUse hooks to `.claude/settings.json`: one for `mcp__.*` (MCP
+tool review with the `/security-review` skill) and one for `Bash`
+(review whether the shell command touches paths the file-access
+policy would block). Those entries are documented in the root
+[`README.md` settings
+reference](../../README.md#hookspretooluse--mcp-review-prompt-optional);
 they are evaluated by Claude itself, not by these scripts.
 
 It complements Claude Code's built-in sandboxing:

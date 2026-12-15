@@ -1,43 +1,71 @@
 # Claude Code hardening setup
 
-A small, reusable Claude Code hardening tool that can be dropped into any
-project with a single command — `claude-sec .` (see
-[Installing into a project](#installing-into-a-project) below). It
-does four things:
+`claude-sec` hardens Claude Code in a project and checks that the
+hardening is actually in effect. Install it once (see
+[Installing into a project](#installing-into-a-project)), then in a
+project:
 
-1. Ships a defensive `.claude/settings.json` that enables Claude Code's
-   sandbox, starts new projects without network access for sandboxed
-   commands (switchable with `claude-sec network`), denies `WebFetch` /
-   `WebSearch`, and denies the file tools on common secret file names
-   (`.env`, private keys, certificates, token files) anywhere in the
-   project.
-2. Adds a `PreToolUse` hook that constrains which paths Claude Code's
-   file and search tools (`Read`, `Write`, `Edit`, `MultiEdit`,
-   `NotebookEdit`, `Grep`, `Glob`) are allowed to touch, via two
-   simple text policy files.
-3. Lets you opt into the official `security-guidance@claude-plugins-official`
-   plugin (via `claude-sec configure`) so Claude Code automatically
-   reviews code changes for security issues as they are made.
-4. Ships two skills:
-   - **`claude-sec-fill-deny-paths`** — looks through the project
-     for credential- and secret-shaped files and proposes them in
-     `claude-sec-deny-proposal.txt` at the project root. You add
-     them to `deny-workspace-paths.txt` with `claude-sec scan`; the
-     agent itself can never write the deny list. It can run again
-     whenever new sensitive files appear.
-   - **`claude-sec-generate-security-guidance`** — drafts a
-     project-tailored `claude-security-guidance.md` by reading the
-     project's own docs and running a stack / industry interview
-     when needed. You review the draft and install it for the
-     security-guidance plugin with `claude-sec guidance`.
+```bash
+claude-sec .        # install or upgrade the security floor, pick optional features, scan for secrets
+claude-sec doctor   # check the configuration Claude Code will really use
+claude-sec run      # start Claude Code after that check, without your shell's tokens
+```
 
-   See [First-time setup](#first-time-setup) below for the
-   recommended order.
+What it sets up:
+
+1. **A security floor** in `.claude/settings.json`. Claude Code's
+   sandbox is on with no unsandboxed fallback, bypass and auto mode
+   are disabled, and sandboxed commands in a new project have no
+   network access (switchable with `claude-sec network`). `WebFetch`
+   and `WebSearch` are denied, the file tools may not touch common
+   secret files (`.env`, private keys, certificates, token files),
+   and they may not edit files that make other tools run code: git
+   hooks and git config, `.mcp.json`, `.envrc`, `.vscode/` and
+   `.idea/`. MCP servers shipped in the project's `.mcp.json` do not
+   start without asking.
+2. **A file-access hook** for `Read`, `Write`, `Edit`, `MultiEdit`,
+   `NotebookEdit`, `Grep` and `Glob`. Nothing outside the project is
+   reachable except paths you list as read-only, `.claude/` is
+   sealed apart from reading `settings.json` and the deny list (the
+   hook protects its own configuration), and nothing on the
+   project's deny list is reachable. When the hook cannot decide,
+   the call is blocked.
+3. **Optional features**, chosen with `claude-sec configure`: Claude
+   Code's native workspace boundary, Anthropic's security-guidance
+   plugin, review prompts for `Bash` and MCP tool calls, and hiding
+   home credential stores (`~/.ssh`, `~/.aws`, ...) and credential
+   environment variables from sandboxed commands.
+4. **Commands that keep it that way:**
+   - `claude-sec scan` finds secret-shaped files and adds the ones
+     you confirm to the deny list, which is mirrored into the
+     sandbox and permission rules so shell commands are blocked too;
+   - `claude-sec doctor` reports floor values that are missing or
+     weakened by local, user or managed settings, out-of-date files,
+     a hook that does not deny what it should, and a sandbox that
+     cannot start;
+   - `claude-sec run` runs `doctor` and starts Claude Code with only
+     the environment variables it needs, so cloud and registry
+     tokens in your shell stay out of the session;
+   - `claude-sec update` moves to the newest release only when its
+     tag is signed by a key in `release-signers`, and shows the
+     changes first.
+5. **Two skills** for Claude Code:
+   - `claude-sec-fill-deny-paths` looks for credential-shaped files
+     a name-based scan misses and writes them as a proposal; you add
+     them with `claude-sec scan`. The agent can never write the deny
+     list itself.
+   - `claude-sec-generate-security-guidance` drafts a
+     project-specific `claude-security-guidance.md` for the
+     security-guidance plugin; you install it with
+     `claude-sec guidance`.
+
+   See [First-time setup](#first-time-setup) for the recommended
+   order.
 
 The hook implementation, the policy file format, and the manual test
 recipes are documented in
 [`.claude/hardening/README.md`](_claude/hardening/README.md). This file
-documents the project layout and every parameter used in
+documents installation, first-time setup and every parameter used in
 [`.claude/settings.json`](_claude/settings.json).
 
 ![claude-sec in use](static/claude-sec.gif)
@@ -317,7 +345,8 @@ the deny list. The skill can be run again at any time.
 
 ### Step 3 — `claude-sec update-paths`
 
-Back in your terminal, run:
+`claude-sec scan` runs this step for you. Run it yourself after you
+edit `.claude/hardening/deny-workspace-paths.txt` by hand:
 
 ```bash
 claude-sec update-paths
@@ -765,10 +794,10 @@ This section documents every parameter used in `.claude/settings.json`.
 
 ### `enabledPlugins`
 
-- **Value:**
-  ```json
-  { "security-guidance@claude-plugins-official": true }
-  ```
+- **Value:** `{}` in the template. `claude-sec configure` (feature
+  `10-security-guidance-plugin.json`) adds
+  `"security-guidance@claude-plugins-official": true` when you
+  enable the plugin.
 - **Controls:** Plugins from configured Claude Code marketplaces that
   should be enabled for this project.
 - **Why:** `security-guidance@claude-plugins-official` is Anthropic's
@@ -845,8 +874,10 @@ This section documents every parameter used in `.claude/settings.json`.
   still runs, but a timeout or a hook that cannot start does not
   block the tool call.
 
-### `hooks.PreToolUse[1]` — MCP review prompt
+### `hooks.PreToolUse` — MCP review prompt (optional)
 
+- **Added by:** `claude-sec configure` (feature
+  `30-mcp-review-prompt.json`). Not part of the security floor.
 - **Matcher:** `"mcp__.*"`
 - **Hook type:** `"prompt"`, with `statusMessage`
   `"claude-sec: MCP tool audit"` (shown while the hook runs; also
@@ -868,8 +899,10 @@ This section documents every parameter used in `.claude/settings.json`.
   the deterministic file-access hook and sandbox, not as a
   substitute for them.
 
-### `hooks.PreToolUse[2]` — Bash review prompt
+### `hooks.PreToolUse` — Bash review prompt (optional)
 
+- **Added by:** `claude-sec configure` (feature
+  `20-bash-review-prompt.json`). Not part of the security floor.
 - **Matcher:** `"Bash"`
 - **Hook type:** `"prompt"`, with `statusMessage`
   `"claude-sec: Bash file-access review"` (shown while the hook
