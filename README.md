@@ -1,264 +1,266 @@
-# Claude Code hardening setup
+# claude-sec
 
-`claude-sec` hardens Claude Code in a project and checks that the
-hardening is actually in effect. Install it once (see
-[Installing into a project](#installing-into-a-project)), then in a
-project:
+**Practical security defaults for Claude Code.**
 
-```bash
-claude-sec .        # install or upgrade the security floor, pick optional features, scan for secrets
-claude-sec doctor   # check the configuration Claude Code will really use
-claude-sec run      # start Claude Code after that check, without your shell's tokens
-```
+Claude Code can read files, run commands, and use tools on your machine.
+`claude-sec` gives each project a repeatable security baseline: protect
+selected files, control sandboxed network access, and check the setup
+before you start coding.
 
-What it sets up:
+**Install once. Set up each project. Start sessions with `claude-sec run`.**
+You keep using Claude Code; the launcher checks the configuration and
+filters inherited environment variables before handing over.
 
-1. **A security floor** in `.claude/settings.json`. Claude Code's
-   sandbox is on with no unsandboxed fallback, bypass and auto mode
-   are disabled, and sandboxed commands in a new project have no
-   network access (switchable with `claude-sec network`). `WebFetch`
-   and `WebSearch` are denied, the file tools may not touch common
-   secret files (`.env`, private keys, certificates, token files),
-   and they may not edit files that make other tools run code: git
-   hooks and git config, `.mcp.json`, `.envrc`, `.vscode/` and
-   `.idea/`. MCP servers shipped in the project's `.mcp.json` do not
-   start without asking.
-2. **A file-access hook** for `Read`, `Write`, `Edit`, `MultiEdit`,
-   `NotebookEdit`, `Grep` and `Glob`. Nothing outside the project is
-   reachable except paths you list as read-only, `.claude/` is
-   sealed apart from reading `settings.json` and the deny list (the
-   hook protects its own configuration), and nothing on the
-   project's deny list is reachable. When the hook cannot decide,
-   the call is blocked.
-3. **Optional features**, chosen with `claude-sec configure`: Claude
-   Code's native workspace boundary, Anthropic's security-guidance
-   plugin, review prompts for `Bash` and MCP tool calls, and hiding
-   home credential stores (`~/.ssh`, `~/.aws`, ...) and credential
-   environment variables from sandboxed commands.
-4. **Commands that keep it that way:**
-   - `claude-sec scan` finds secret-shaped files and adds the ones
-     you confirm to the deny list, which is mirrored into the
-     sandbox and permission rules so shell commands are blocked too;
-   - `claude-sec doctor` reports floor values that are missing or
-     weakened by local, user or managed settings, out-of-date files,
-     a hook that does not deny what it should, and a sandbox that
-     cannot start;
-   - `claude-sec run` runs `doctor` and starts Claude Code with only
-     the environment variables it needs, so cloud and registry
-     tokens in your shell stay out of the session;
-   - `claude-sec update` moves to the newest release only when its
-     tag is signed by a key in `release-signers`, and shows the
-     changes first.
-5. **Two skills** for Claude Code:
-   - `claude-sec-fill-deny-paths` looks for credential-shaped files
-     a name-based scan misses and writes them as a proposal; you add
-     them with `claude-sec scan`. The agent can never write the deny
-     list itself.
-   - `claude-sec-generate-security-guidance` drafts a
-     project-specific `claude-security-guidance.md` for the
-     security-guidance plugin; you install it with
-     `claude-sec guidance`.
-
-   See [First-time setup](#first-time-setup) for the recommended
-   order.
-
-The hook implementation, the policy file format, and the manual test
-recipes are documented in
-[`.claude/hardening/README.md`](_claude/hardening/README.md). This file
-documents installation, first-time setup and every parameter used in
-[`.claude/settings.json`](_claude/settings.json).
+This reduces exposure; it cannot guarantee a safe session or secure code.
 
 ![claude-sec in use](static/claude-sec.gif)
 
-## Installing into a project
+## Why use it?
 
-The repository ships a small installer at the root, `claude-sec`.
-
-Installation steps:
-```bash
-git clone https://github.com/ComposableSecurity/claude-sec ~/.claude-sec     # put the repo wherever you like
-cd ~/.claude-sec
-git checkout "$(git tag -l 'v*' --sort=-v:refname | head -n 1)"   # newest release
-git -c gpg.format=ssh -c gpg.ssh.allowedSignersFile=release-signers \
-    verify-tag "$(git describe --tags)"    # check the release signature (see below)
-./claude-sec self-install                  # one-time: symlink into PATH
-cd ~/some-project
-claude-sec .                               # drop the security floor into ./.claude, optionally configure additional layers,
-                                           # and scan for secret files (claude-sec scan) before the first session
-# then start Claude Code in this project with `claude-sec run` (or `claude`); optionally run:
-#   /claude-sec-fill-deny-paths               (AI scan; proposes entries, add them with claude-sec scan)
-#   /claude-sec-generate-security-guidance    (only if you enabled the plugin)
-# after editing the deny list by hand, back in your terminal:
-claude-sec update-paths                    # mirror the deny list into sandbox.filesystem and permissions.deny
-# when new secret files appear later:
-claude-sec scan
-```
-
-To upgrade later:
-
-```bash
-claude-sec update                          # move the checkout to the newest signed release
-cd ~/some-project && claude-sec .          # upgrade the security floor in place and re-confirm optional layers
-```
-
-Releases are annotated tags `vX.Y.Z` signed with an SSH key listed
-in `release-signers` at the repo root. On the first install, check
-that the key in that file is the one the maintainers publish before
-you trust it; the `verify-tag` line above only proves that the tag
-matches the file it ships with. After that, `claude-sec update`:
-
-1. fetches the release tags (a tag that was moved on the remote
-   makes the fetch fail);
-2. verifies the newest tag with the `release-signers` file of the
-   version you already have, not the one being installed, so a
-   pushed tag cannot bring its own key;
-3. shows the commits and changed files and asks before it checks
-   the tag out.
-
-It refuses an unsigned tag, a tag signed by an unknown key, and a
-checkout with local changes. A new signing key is added in a
-release signed with the current key. `claude-sec update --branch`
-follows the current branch instead, without a signature check, for
-people working on claude-sec itself. A project only gets the new
-template when you run `claude-sec .` in it.
-
-Running `claude-sec .` in a project that already has `.claude/`
-upgrades it in place instead of replacing it:
-
-1. The whole `.claude/` directory (except `worktrees/` and earlier
-   backups) is archived to
-   `.claude/hardening/backups/claude-<timestamp>.tar.gz` before
-   anything changes.
-2. The template files are copied over it. Files the template does
-   not ship, such as `settings.local.json`, other skills or
-   worktrees, are left alone.
-3. `deny-workspace-paths.txt` and `allow-paths.txt` are put back as
-   they were, so the project's policy is not reset.
-4. The previous `settings.json` is merged into the new security
-   floor: every key the floor sets gets the floor value, arrays such
-   as `permissions.deny` and `sandbox.filesystem.denyRead` keep the
-   previous entries plus the floor ones, and keys the floor does not
-   set (enabled plugins, optional prompt hooks, the native workspace
-   boundary, ...) are kept. Old copies of this tool's own hooks
-   (the floor's hook scripts) are replaced by the current ones; your
-   own hooks are kept, also when they share a group or a `matcher`
-   with them.
-
-To see what changed, extract the backup somewhere and compare it
-with `.claude/`. Upgrading needs `python3`.
-
-| Subcommand | What it does |
+| You want to… | What claude-sec provides |
 | --- | --- |
-| `claude-sec .` | Drops a minimal **security floor** into `./.claude` (sandbox, permissions, file-access hook, SessionStart nudge). Optional layers are **not** included here. A fresh install starts in network mode `lock`. If `./.claude` already exists it is upgraded in place: backup first, policy files, extra settings and the network mode kept (see above). Then offers `claude-sec configure` and `claude-sec scan`. Requires `python3`. |
-| `claude-sec configure` | Interactively walks each optional layer (native workspace boundary, security-guidance plugin, Bash review prompt, MCP audit prompt, home credential stores, credential environment variables) read from this checkout's `_claude/hardening/features/` (not from the project), shows whether it is on, and merges or removes it in `./.claude/settings.json`. A snippet that would change a value of the security floor or replace a floor hook is refused. Idempotent, safe to re-run. Requires `python3`. |
-| `claude-sec configure status` | Lists every optional feature as `on`, `off` or `partial` (some of its settings are missing or a hook entry was changed by hand). Changes nothing. |
-| `claude-sec configure enable <feature>` / `disable <feature>` | Enables or disables one feature, named after its snippet file without the number (for example `home-credentials`). `disable` removes only what the snippet adds (see [Step 1](#step-1--claude-sec-configure)). |
-| `claude-sec guidance` | Shows the `claude-security-guidance.md` draft at the project root (written by the guidance skill) and, after you confirm it, installs it as `./.claude/claude-security-guidance.md`, where the security-guidance plugin reads it. If you do not confirm, the installed file stays as it was (an empty file if there was none). Either way both guidance files the plugin reads (`claude-security-guidance.md` and `claude-security-guidance.local.md` in `./.claude/`) exist and are added to `sandbox.filesystem.denyWrite`. See [Step 4](#step-4--claude-sec-generate-security-guidance-and-claude-sec-guidance-optional). Requires `python3`. |
-| `claude-sec scan` | Deterministic scan of the project for credential-shaped files and directories (`.env` and `.env.*` except templates such as `.env.example`, `*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.jks`, `*.keystore`, `*.kdbx`, SSH private keys, `.netrc`, `.npmrc`, `.pypirc`, `.htpasswd`, `.git-credentials`, `*.tfstate`, `credentials*.json`, `service-account*.json`, `*.ovpn`, and `secrets/`, `.secrets/`, `private_keys/` directories). Skips `.git`, `.claude`, `node_modules` and virtualenvs. Also reads `claude-sec-deny-proposal.txt` at the project root if the deny-paths skill wrote one: its entries are listed as `[proposal]` next to the `[scan]` findings, and entries that are not relative paths inside the project, contain wildcards or use `..` are skipped with a warning. Lists only paths the deny list does not cover yet, appends them to `./.claude/hardening/deny-workspace-paths.txt` after you confirm, deletes the proposal file whatever the answer, then runs `update-paths`. Refuses a proposal file that is a symlink. Re-run it when new secret files appear. Requires `python3`. |
-| `claude-sec network [status\|lock\|ask\|allowlist]` | Shows or switches the network mode of sandboxed commands by adding or removing only the `"*"` entry of `sandbox.network.deniedDomains`. `allowlist` requires `sandbox.network.strictAllowlist: true` in user or managed settings and refuses otherwise. See [Network modes](#network-modes). Requires `python3`. |
-| `claude-sec update-paths` | Checks every active rule (no wildcards, no `..` leaving the project; it stops without changes otherwise), then mirrors every active rule from `./.claude/hardening/deny-workspace-paths.txt` (normalized, plus the real path of entries that go through a symlink) into `sandbox.filesystem.denyRead` and `sandbox.filesystem.denyWrite`, and as `Read(...)` / `Edit(...)` rules into `permissions.deny`, in `./.claude/settings.json`. Set-style merge: adds missing rules, never removes existing entries (so user-added external paths like `~/.ssh/` survive re-runs). Idempotent. Requires `python3`. |
-| `claude-sec update` | Moves the cloned repo to the newest release tag after checking its signature against `release-signers` of the installed version, showing the changes and asking (see above). `--branch` fast-forwards the current branch instead, unverified. Requires `git` and `ssh-keygen`. |
-| `claude-sec version` | Shows the release (or commit) the cloned repo is on and whether its tag signature matches `release-signers`. |
-| `claude-sec doctor` | Read-only check of the configuration in effect for the project in the current directory. See [Checking a project](#checking-a-project). Exits 1 if any check fails. Requires `python3`. |
-| `claude-sec run [--force] [--keep NAME]... [-- <claude arguments>]` | Runs `doctor`, then starts `claude` with a minimal environment. See [Starting Claude Code](#starting-claude-code). |
-| `claude-sec self-install` | Symlinks the script into `$CLAUDE_SEC_BIN_DIR/claude-sec` so it works from any directory. **Does not clone or move the repo** — the symlink resolves back through to it. |
+| Keep sensitive files out of the session | Permission rules for common secret filenames, plus a scan that proposes additional paths for you to block. Confirmed paths are also blocked for sandboxed commands. |
+| Keep file tools focused on the project | A file-access hook that blocks access outside the project, with explicit read-only exceptions, and protects the hardening configuration. |
+| Control shell and network access | Mandatory sandboxing for Bash, with no unsandboxed fallback. New projects start with sandboxed network access locked. |
+| Check the setup before using it | `doctor` checks configuration, overrides, hooks, and sandbox availability. `run` performs those checks, stops on failures, and starts Claude Code with fewer inherited environment variables. |
 
-Defaults (overridable via env vars):
+**Start here:** [Quick start](#quick-start) · [Daily use](#daily-use) ·
+[Network modes](#network-modes) · [Troubleshooting](#troubleshooting) ·
+[Scope and limits](#scope-and-limits)
 
-- `CLAUDE_SEC_BIN_DIR` — `~/.local/bin`.
-- `CLAUDE_SEC_RUN_KEEP`: extra variable names `claude-sec run`
-  passes to Claude Code (space separated, empty by default).
+## Quick start
 
-Claude Code version check: the security floor needs Claude Code
-2.1.295 or newer (for the hook `onFailure` key). `claude-sec .`
-reads the installed version from `claude --version` and prints a
-warning when it is older or cannot be detected. `claude-sec
-configure` skips an optional feature whose `minClaudeVersion` is
-newer than the installed version, and warns (but still asks) when
-the version cannot be detected.
+### Before you begin
 
-The hardening setup targets macOS and Linux. Windows hosts are not
-supported by this version.
+- **macOS or Linux.** Windows hosts are not supported by this version.
+- **Claude Code installed and authenticated.** Minimum version: **2.1.295**;
+  the optional native workspace boundary needs **2.1.314+**.
+- **Bash, Python 3, Git, and `ssh-keygen`** available in your terminal.
+- **A working sandbox:** `sandbox-exec` on macOS; `bubblewrap` and `socat`
+  on Linux. `claude-sec doctor` checks availability.
 
-### Checking a project
+Run the following commands in your **terminal**. Slash commands shown
+later under [First-time setup](#first-time-setup) go inside Claude Code.
 
-`claude-sec doctor` changes nothing; it prints `ok`, `warn` or `FAIL`
-for each check and exits 1 if anything failed, so it can run in CI:
+### 1. Install claude-sec once
 
-- **tools:** the Claude Code version against the minimum, `python3`,
-  and whether the claude-sec checkout is a signed release;
-- **settings:** every value of the security floor is in
-  `.claude/settings.json`, and no other source weakens it:
-  `.claude/settings.local.json` and managed settings must not change
-  a floor value; none of these files, nor `~/.claude/settings.json`,
-  may set `disableAllHooks`, `bypassPermissions` or
-  `enableAllProjectMcpServers`, or allow a whole tool
-  (`"Bash"`, `"Bash(*)"`, `"WebFetch"`, ...);
-- **installed files:** the hook scripts and skills in `.claude/`
-  match this claude-sec version (otherwise run `claude-sec .`);
-- **deny list:** its entries pass the `update-paths` checks and are
-  all mirrored into `sandbox.filesystem` and `permissions.deny`;
-- **file-access hook:** the installed hook is run with a few
-  synthetic tool calls (a write to `.claude/settings.json`, a read
-  outside the project and a read of a deny-list entry must be
-  denied; a read of a project file must be allowed);
-- **sandbox:** on Linux, bubblewrap and socat are installed and
-  bubblewrap can create a sandbox (it cannot, for example, when
-  `kernel.apparmor_restrict_unprivileged_userns` blocks it); on
-  macOS, `sandbox-exec` exists. With `failIfUnavailable`, Claude
-  Code refuses to run `Bash` without a working sandbox;
-- **state:** network mode, enabled features, partial features and
-  a deny-list proposal or guidance draft waiting for review.
+Clone the tool, verify the newest release tag, and add its command to your
+PATH:
 
-Settings delivered as managed settings other than the files listed
-in [Network modes](#network-modes), and options given on the
-`claude` command line, are not seen.
+```bash
+git clone https://github.com/ComposableSecurity/claude-sec "$HOME/.claude-sec"
+cd "$HOME/.claude-sec"
 
-### Starting Claude Code
+claude_sec_release="$(git tag -l 'v*' --sort=-v:refname | head -n 1)"
+git -c gpg.format=ssh -c gpg.ssh.allowedSignersFile=release-signers \
+    verify-tag "$claude_sec_release" &&
+    git checkout "$claude_sec_release" &&
+    ./claude-sec self-install
 
-`claude-sec run` starts Claude Code in the current project after two
-steps:
+export PATH="$HOME/.local/bin:$PATH"
+```
 
-1. It runs `claude-sec doctor` and prints its warnings and failures.
-   If a check fails, it stops without starting Claude Code;
-   `--force` starts it anyway.
-2. It starts `claude` with only these environment variables:
-   `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `TERM`, `COLORTERM`,
-   `TERM_PROGRAM`, `TERM_PROGRAM_VERSION`, `LANG`, `LANGUAGE`,
-   `LC_*`, `TZ`, `TMPDIR`, `XDG_*`, `NO_COLOR`, `EDITOR`, `VISUAL`,
-   `ANTHROPIC_*`, `CLAUDE_*`, the proxy variables (`HTTP_PROXY`,
-   `HTTPS_PROXY`, `NO_PROXY` and their lower-case forms) and
-   `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE`, `SSL_CERT_DIR`. Every
-   other variable (cloud and registry tokens, `SSH_AUTH_SOCK`,
-   `NODE_OPTIONS`, ...) is dropped, and the names, never the
-   values, are printed. Claude Code and every command it starts
-   then cannot see them.
+Continue only if signature verification and installation succeed. On your
+first install, confirm the key in [`release-signers`](release-signers)
+through a trusted maintainer channel: checking a signature against a key
+in the same download does not establish who owns that key.
+[Release verification and upgrades](#installing-into-a-project) explains
+how subsequent updates use the key you already trust.
 
-Pass another variable with `--keep NAME` (repeatable) or list names
-in `CLAUDE_SEC_RUN_KEEP` in your shell profile. The list is not read
-from the project, so a repository cannot widen it. Arguments after
-`--` go to `claude` unchanged, for example
-`claude-sec run -- --resume`. Once Claude Code runs, `claude-sec`
-is no longer involved. Starting `claude` directly still works; it
-just skips both steps.
+Add the `export PATH=...` line to `~/.zshrc` or `~/.bashrc` to keep the
+command available in new terminals. Keep the cloned directory:
+`self-install` creates a symlink to it.
+
+### 2. Set up your project
+
+Replace `/path/to/your-project` with the project you want Claude Code to
+work on. Run this from its root directory:
+
+```bash
+cd /path/to/your-project
+claude-sec .
+```
+
+The installer creates `.claude/` with the baseline protections, called the
+**security floor**. If `.claude/` already exists, it asks before upgrading,
+backs it up, preserves your policy lists and extra files, and merges
+settings with the security floor taking precedence.
+
+It then offers two steps. **Accept both for your first setup:**
+
+1. **Configure optional layers.** Each prompt explains the feature and its
+   trade-offs. Use the table below to decide.
+2. **Scan for sensitive paths.** Review the proposed list and confirm the
+   paths to protect. The scan uses names and locations, without reading
+   file contents. It updates the deny list and applies its rules to file
+   tools and sandboxed commands.
+
+| Configuration choice | A useful starting point |
+| --- | --- |
+| Native workspace boundary | Enable for projects that do not need file-tool access to external folders. Requires Claude Code 2.1.314+. |
+| Home credential stores | Enable to hide common stores such as `~/.ssh` and `~/.aws` from sandboxed commands. Authenticated commands that need them may stop working. |
+| Credential environment variables | Enable to remove listed tokens from sandboxed commands. This complements the environment filtering in `claude-sec run`. |
+| Security-guidance plugin | Optional. Enable for model-based review of code changes, then follow [project guidance setup](#step-4--claude-sec-generate-security-guidance-and-claude-sec-guidance-optional). |
+| Bash and MCP review prompts | Optional extra model-based checks. Their decisions can be wrong; the sandbox and permission rules remain essential. |
+| Network mode | Keep `lock` to start. Choose another [network mode](#network-modes) when the project needs remote access. |
+
+You can revisit these choices with `claude-sec configure` and re-run the
+scan with `claude-sec scan`. Both run in your terminal at the project root.
+
+### 3. Check and start Claude Code
+
+From the same project directory:
+
+```bash
+claude-sec doctor
+claude-sec run
+```
+
+`doctor` prints `ok`, `warn`, or `FAIL` for its checks. Resolve failures
+and review warnings. `run` repeats the check automatically, stops if it
+fails, then launches Claude Code with a filtered environment. Use `run`
+as your normal way to start a session.
+
+```mermaid
+flowchart TD
+    R["claude-sec run"] --> D{"doctor checks pass?"}
+    D -->|Yes| E["Filter inherited environment"]
+    E --> C["Start Claude Code"]
+    D -->|No| F["Stop and report failures"]
+    F --> U["You fix the reported issue"]
+    U --> R
+```
+
+This is the default launch flow. Warnings do not stop launch;
+`--force` explicitly skips the stop on failed checks.
+
+**Your first session is ready.** Try a normal task, such as asking Claude
+to explain a source file. Expect attempts to read protected files or use
+the locked network to be blocked. For an optional AI-assisted review of
+sensitive filenames or project-specific review guidance, see
+[First-time setup](#first-time-setup).
+
+## Daily use
+
+Run terminal commands from the root of the project you are working on.
+
+| When you want to… | Run |
+| --- | --- |
+| Start a coding session | `claude-sec run` |
+| Resume a Claude Code session | `claude-sec run -- --resume` |
+| Inspect the configuration without starting Claude Code | `claude-sec doctor` |
+| Protect newly added secret files | `claude-sec scan` |
+| Revisit optional features | `claude-sec configure` |
+| See which optional features are enabled | `claude-sec configure status` |
+| Check current network access | `claude-sec network status` |
+| Apply deny-list entries you added by hand | `claude-sec update-paths` |
+
+To update the tool and then this project's installed configuration:
+
+```bash
+claude-sec update
+claude-sec .
+claude-sec doctor
+```
+
+`claude-sec update` updates the cloned tool. Apply the new configuration
+with `claude-sec .` in each project you want to upgrade, then restart
+Claude Code. See the [upgrade details](#installing-into-a-project) for
+backup and merge behavior.
+
+### Network modes
+
+Network modes control **Bash and sandboxed subprocesses**. Claude Code
+still connects to its model provider. `WebFetch` and `WebSearch` remain
+denied by the security floor in every mode.
+
+| Mode | What to expect |
+| --- | --- |
+| `lock` | Default for a fresh project. Sandboxed commands cannot reach network hosts, including package registries and Git remotes. |
+| `ask` | Hosts already allowed by settings are reachable; other hosts normally trigger an approval prompt. An active trusted `strictAllowlist` can still refuse them. |
+| `allowlist` | Only hosts allowed in trusted user or managed settings are reachable. Requires `sandbox.network.strictAllowlist: true` there. |
+
+For example, when you need to download dependencies from inside Claude
+Code and want to review requests for new hosts:
+
+```bash
+claude-sec network status
+claude-sec network ask
+claude-sec run
+```
+
+End any existing Claude Code session before starting the new one. To lock
+sandboxed network access again, run `claude-sec network lock` and start a
+new session.
+
+In `ask` mode, review existing allowed hosts with `network status`:
+project and local settings can already allow destinations. Approved hosts
+can receive data as well as serve downloads.
+[Network isolation limits](#network-isolation-limits) includes a strict
+allowlist example and the exact settings sources that claude-sec checks.
+
+## Troubleshooting
+
+| What you see | What to do |
+| --- | --- |
+| `claude-sec: command not found` | Add `export PATH="$HOME/.local/bin:$PATH"` to your shell configuration, or use `"$HOME/.claude-sec/claude-sec"` in place of `claude-sec`. |
+| No `.claude/settings.json` in this project | Check your current directory and run `claude-sec .` at the project root. |
+| `doctor` reports an old Claude Code version | Update Claude Code to a supported version, then run `doctor` again. |
+| `doctor` reports a sandbox failure | On Linux, check `bubblewrap`, `socat`, and whether the host permits a bubblewrap sandbox. On macOS, check `sandbox-exec`. The report identifies the failing check. |
+| A package download or Git fetch is blocked | Check `claude-sec network status`. Use the network mode appropriate for your project, or run the operation yourself in a separate terminal. |
+| `gh`, cloud CLIs, or authenticated package commands cannot find credentials | `run` filters inherited variables, and the optional credential layers restrict sandboxed commands further. Run the authenticated operation yourself in a separate terminal. See [environment details](#starting-claude-code) if the session needs a specific variable. |
+| Claude cannot read or edit a protected file | Check `.claude/hardening/deny-workspace-paths.txt` and the permission rules. Edit sensitive files yourself in a separate terminal. Removing a deny-list line alone does not remove rules already copied into settings. |
+| Claude cannot read an external folder | The file-access hook restricts file tools to the project. Read-only exceptions and the optional native boundary interact; see [path policy](_claude/hardening/README.md) and the [boundary trade-off](#permissionsblockreadsoutsideworkingdirectories--permissionsblockwritesoutsideworkingdirectories-optional). |
+| `doctor` reports settings that weaken the security floor | Review the named local, user, or managed settings. Reapply the project floor with `claude-sec .` if needed; conflicting settings in other sources need to be resolved there. |
+
+## Scope and limits
+
+The controls cover different parts of a Claude Code session:
+
+| Part of the session | What applies |
+| --- | --- |
+| Built-in file tools: `Read`, `Write`, `Edit`, `MultiEdit`, `NotebookEdit`, `Grep`, `Glob` | File-access hook and native permission rules; optional native workspace boundary where supported. |
+| Bash and sandboxed subprocesses | Claude Code's OS sandbox, network rules, mirrored deny paths, and optional credential restrictions. |
+| Hooks, MCP servers, plugins, and other helpers | These can run with your user access outside the Bash sandbox. Review and trust what you enable. Optional model-based review prompts do not create an OS boundary. |
+
+Keep these limits in mind:
+
+- **Sandboxed shell reads are broader than file-tool reads.** Shell
+  commands can read outside the project unless a sandbox rule blocks the
+  path. Enable the home-credential layer and add other sensitive paths you
+  need to protect.
+- **Environment filtering preserves some secrets by design.** `run` keeps
+  `ANTHROPIC_*`, `CLAUDE_*`, proxy variables, and other names in its
+  built-in list, plus anything you explicitly keep. See
+  [Starting Claude Code](#starting-claude-code).
+- **The scanner finds sensitive-looking paths.** It does not inspect
+  contents for embedded credentials or guarantee every secret is found.
+- **Model-based reviews can miss problems.** The optional Bash/MCP prompts
+  and security-guidance plugin supplement enforced controls.
+- **`doctor` checks the setup, not every possible action.** Command-line
+  options and managed settings delivered through sources it does not
+  inspect can change effective behavior. Hardening also cannot prevent
+  every harmful change to files the agent is allowed to edit.
 
 ## First-time setup
 
-First-time setup is split between **the command line** (where
-you pick which optional security layers to enable and build the
-deny list) and **two skills in Claude Code** (where the agent does
-the project-specific work that needs Claude's reasoning).
+The quick start applies the baseline and offers the deterministic scan
+before your first session. The two skills below are optional additions.
+The skills draft proposals; you review and apply them in your terminal.
 
-The protection does not depend on the agent. Before the first
-session the floor already denies the file tools on common secret
-file names anywhere in the project (see
-[`permissions.deny`](#permissionsdeny)), and `claude-sec .` offers
-`claude-sec scan`, a deterministic scan that fills
-`deny-workspace-paths.txt` after you confirm the list and mirrors
-it into the sandbox. The deny-paths skill (Step 2) is an optional
-extra for files a name-based scan cannot recognise. It only
-proposes entries; `claude-sec scan` adds the ones you confirm. You
-can also extend the list by hand (then `claude-sec update-paths`).
+| Where to run it | Command | Result |
+| --- | --- | --- |
+| **Inside Claude Code** | `/claude-sec-fill-deny-paths` | Uses filenames and locations to suggest sensitive paths the deterministic scan may miss. Writes `claude-sec-deny-proposal.txt` at the project root. |
+| **In your terminal** | `claude-sec scan` | Shows its findings and any proposed paths. After your confirmation, adds paths to the deny list and mirrors the rules into settings. |
+| **Inside Claude Code**, with the guidance plugin enabled | `/claude-sec-generate-security-guidance` | Reads project documentation, asks for missing context, and writes a draft `claude-security-guidance.md` at the project root. |
+| **In your terminal** | `claude-sec guidance` | Shows the guidance draft and installs it into `.claude/` only after your confirmation. |
+
+The deny-path proposal has no effect until you confirm it with `scan`.
+The guidance plugin reads the installed file, so a draft at the project
+root does not change its reviews.
+
+<details>
+<summary>Detailed setup: optional features, policy paths, and guidance</summary>
 
 ### Step 1 — `claude-sec configure`
 
@@ -456,7 +458,168 @@ the plugin loads the file as additional context for every
 model-backed review. To change the guidance later, run the skill
 again for a new draft, then `claude-sec guidance`.
 
+</details>
+
+
+## Command reference
+
+All commands below run in your terminal. Project commands use the current
+directory as the project root.
+
+| Command | Purpose |
+| --- | --- |
+| `claude-sec .` | Install or upgrade the security floor; offer optional configuration and a path scan. |
+| `claude-sec configure` | Walk through optional features and choose a network mode. |
+| `claude-sec configure status` | List optional features as `on`, `off`, or `partial`; change nothing. |
+| `claude-sec configure enable <feature>` / `disable <feature>` | Change one feature, such as `home-credentials`. |
+| `claude-sec scan` | Propose sensitive paths and apply the ones you confirm. Also reviews an optional skill proposal. |
+| `claude-sec update-paths` | Mirror the deny list into sandbox and permission rules. Adds rules; never removes existing ones. |
+| `claude-sec network [status\|lock\|ask\|allowlist]` | Inspect or change sandboxed network access for the next session. |
+| `claude-sec guidance` | Review and install the guidance skill's draft. |
+| `claude-sec doctor` | Read-only checks; exits with status 1 if any check fails. |
+| `claude-sec run [--keep NAME]... [-- <claude arguments>]` | Check the project and launch Claude Code with a filtered environment. `--force` allows launch despite failed checks. |
+| `claude-sec update` | Review changes and update the checkout to the newest verified release. |
+| `claude-sec version` | Show the checkout's release or commit and tag-verification status. |
+| `claude-sec self-install` | Symlink the command into `~/.local/bin`, or `CLAUDE_SEC_BIN_DIR` if set. |
+| `claude-sec help` | Show CLI usage. |
+
+## Installing into a project
+
+For the first install, follow [Quick start](#quick-start). These details
+explain release trust and what happens to an existing `.claude/` directory.
+
+<details>
+<summary>Release verification, updates, backups, and settings merges</summary>
+
+Releases are annotated tags `vX.Y.Z` signed with an SSH key listed
+in `release-signers` at the repo root. On the first install, check
+that the key in that file is the one the maintainers publish before
+you trust it; the `verify-tag` line above only proves that the tag
+matches the file it ships with. After that, `claude-sec update`:
+
+1. fetches the release tags (a tag that was moved on the remote
+   makes the fetch fail);
+2. verifies the newest tag with the `release-signers` file of the
+   version you already have, not the one being installed, so a
+   pushed tag cannot bring its own key;
+3. shows the commits and changed files and asks before it checks
+   the tag out.
+
+It refuses an unsigned tag, a tag signed by an unknown key, and a
+checkout with local changes. A new signing key is added in a
+release signed with the current key. `claude-sec update --branch`
+follows the current branch instead, without a signature check, for
+people working on claude-sec itself. A project only gets the new
+template when you run `claude-sec .` in it.
+
+Running `claude-sec .` in a project that already has `.claude/`
+upgrades it in place instead of replacing it:
+
+1. The whole `.claude/` directory (except `worktrees/` and earlier
+   backups) is archived to
+   `.claude/hardening/backups/claude-<timestamp>.tar.gz` before
+   anything changes.
+2. The template files are copied over it. Files the template does
+   not ship, such as `settings.local.json`, other skills or
+   worktrees, are left alone.
+3. `deny-workspace-paths.txt` and `allow-paths.txt` are put back as
+   they were, so the project's policy is not reset.
+4. The previous `settings.json` is merged into the new security
+   floor: every key the floor sets gets the floor value, arrays such
+   as `permissions.deny` and `sandbox.filesystem.denyRead` keep the
+   previous entries plus the floor ones, and keys the floor does not
+   set (enabled plugins, optional prompt hooks, the native workspace
+   boundary, ...) are kept. Old copies of this tool's own hooks
+   (the floor's hook scripts) are replaced by the current ones; your
+   own hooks are kept, also when they share a group or a `matcher`
+   with them.
+
+To see what changed, extract the backup somewhere and compare it
+with `.claude/`. Upgrading needs `python3`.
+
+</details>
+
+### Checking a project
+
+<details>
+<summary>What doctor checks and what it cannot see</summary>
+
+
+`claude-sec doctor` changes nothing; it prints `ok`, `warn` or `FAIL`
+for each check and exits 1 if anything failed, so it can run in CI:
+
+- **tools:** the Claude Code version against the minimum, `python3`,
+  and whether the claude-sec checkout is a signed release;
+- **settings:** every value of the security floor is in
+  `.claude/settings.json`, and no other source weakens it:
+  `.claude/settings.local.json` and managed settings must not change
+  a floor value; none of these files, nor `~/.claude/settings.json`,
+  may set `disableAllHooks`, `bypassPermissions` or
+  `enableAllProjectMcpServers`, or allow a whole tool
+  (`"Bash"`, `"Bash(*)"`, `"WebFetch"`, ...);
+- **installed files:** the hook scripts and skills in `.claude/`
+  match this claude-sec version (otherwise run `claude-sec .`);
+- **deny list:** its entries pass the `update-paths` checks and are
+  all mirrored into `sandbox.filesystem` and `permissions.deny`;
+- **file-access hook:** the installed hook is run with a few
+  synthetic tool calls (a write to `.claude/settings.json`, a read
+  outside the project and a read of a deny-list entry must be
+  denied; a read of a project file must be allowed);
+- **sandbox:** on Linux, bubblewrap and socat are installed and
+  bubblewrap can create a sandbox (it cannot, for example, when
+  `kernel.apparmor_restrict_unprivileged_userns` blocks it); on
+  macOS, `sandbox-exec` exists. With `failIfUnavailable`, Claude
+  Code refuses to run `Bash` without a working sandbox;
+- **state:** network mode, enabled features, partial features and
+  a deny-list proposal or guidance draft waiting for review.
+
+Settings delivered as managed settings other than the files listed
+in [Network modes](#network-modes), and options given on the
+`claude` command line, are not seen.
+
+</details>
+
+### Starting Claude Code
+
+<details>
+<summary>Environment variables, extra arguments, and direct launches</summary>
+
+
+`claude-sec run` starts Claude Code in the current project after two
+steps:
+
+1. It runs `claude-sec doctor` and prints its warnings and failures.
+   If a check fails, it stops without starting Claude Code;
+   `--force` starts it anyway.
+2. It starts `claude` with only these environment variables:
+   `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `TERM`, `COLORTERM`,
+   `TERM_PROGRAM`, `TERM_PROGRAM_VERSION`, `LANG`, `LANGUAGE`,
+   `LC_*`, `TZ`, `TMPDIR`, `XDG_*`, `NO_COLOR`, `EDITOR`, `VISUAL`,
+   `ANTHROPIC_*`, `CLAUDE_*`, the proxy variables (`HTTP_PROXY`,
+   `HTTPS_PROXY`, `NO_PROXY` and their lower-case forms) and
+   `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE`, `SSL_CERT_DIR`. Every
+   other variable (cloud and registry tokens, `SSH_AUTH_SOCK`,
+   `NODE_OPTIONS`, ...) is dropped, and the names, never the
+   values, are printed. Claude Code and every command it starts
+   then cannot see them.
+
+Pass another variable with `--keep NAME` (repeatable) or list names
+in `CLAUDE_SEC_RUN_KEEP` in your shell profile. The list is not read
+from the project, so a repository cannot widen it. Arguments after
+`--` go to `claude` unchanged, for example
+`claude-sec run -- --resume`. Once Claude Code runs, `claude-sec`
+is no longer involved. Starting `claude` directly still works; it
+just skips both steps.
+
+</details>
+
 ## Settings reference
+
+The exact values, scope, and rationale for the security floor and optional features.
+
+<details>
+<summary>All sandbox, permission, plugin, and hook settings</summary>
+
 
 This section documents every parameter used in `.claude/settings.json`.
 
@@ -922,7 +1085,13 @@ This section documents every parameter used in `.claude/settings.json`.
   the deterministic file-access hook and sandbox, not as a
   substitute for them.
 
+</details>
+
 ## Network isolation limits
+
+<details>
+<summary>Network scope, trusted allowlists, and mode implementation</summary>
+
 
 The network settings above apply to sandboxed commands only: `Bash`
 and the processes it starts. They do not cover:
@@ -962,7 +1131,8 @@ domains have to be listed in the same trusted source, for example:
 
 This only matters once `"*"` is removed from `deniedDomains`.
 
-### Network modes
+### Network mode implementation
+
 
 `claude-sec network` shows and switches how sandboxed commands may
 use the network:
@@ -1001,6 +1171,8 @@ Things to keep in mind:
 - The bare `WebFetch` rule in `permissions.deny` does not affect these
   modes: only `WebFetch(domain:...)` rules feed the sandbox domain
   lists.
+
+</details>
 
 ## Hook behavior and path policy
 
